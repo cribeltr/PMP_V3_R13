@@ -1160,7 +1160,7 @@ hr { border: 0; border-top: .5px solid var(--line); margin: 0; }
 /* ============================================================
    CONFIG
    ============================================================ */
-const APP_VERSION  = '3.0.0-it4';
+const APP_VERSION  = '3.0.0-it5';
 const SCHEMA_VERSION = 1;
 
 const MESES = ['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'];
@@ -1823,7 +1823,10 @@ const MP = {
     return { equipo: e, mp, needsVinculacion };
   },
 
-  /** Edita una MP existente y reaplica el estado. Para edición retroactiva. */
+  /** FIX B-20: edita una MP existente. NO reaplica el estado del equipo
+   *  (decisión deliberada: una edición retroactiva no debe pisar el estado
+   *  vigente, que pudo haber cambiado por eventos posteriores). Sólo recalcula
+   *  needsVinculacion. Para edición retroactiva. */
   update(equipoUuid, mpId, data) {
     const e = EQ.byUuid(equipoUuid);
     if (!e) throw new Error('Equipo no encontrado.');
@@ -2810,7 +2813,10 @@ function alertasDeEquipo(equipo) {
     let necesita = null;
     if ((h.resultado === 'C2' || h.resultado === 'C3') && !h.correctivoUuid) {
       necesita = h.resultado;
-    } else if (h.resultado === 'SI' && h.estadoFinal === 'NoOperativo' && h.sinVincular && !h.correctivoUuid) {
+    } else if (h.resultado === 'SI' && h.estadoFinal === 'NoOperativo' && !h.correctivoUuid) {
+      // FIX B-19: ya no se exige el flag `sinVincular`. Antes, si el usuario
+      // cerraba el modal de vinculación con Escape (en vez de "Vincular después"),
+      // la MP SI+NoOperativo quedaba sin aviso. Ahora basta con que no tenga ciclo.
       necesita = 'SI_NO_OP';
     }
     if (!necesita) return;
@@ -3134,13 +3140,26 @@ function normalizeGrillaCell(raw) {
   return null;
 }
 
-/* FIX B-13: importar registros de MP ejecutadas desde la hoja Registro_MP-AAAA
-   del Excel maestro. Antes el sistema sólo leía la hoja PMP_AAAA (programación
-   en grilla), e ignoraba completamente los SI/Si registrados en las columnas R
-   (Realizado) de la hoja Registro_MP, que tiene pares de columnas por mes:
-   col N (P · Programado) y col N+1 (R · Realizado). Esto generaba el caso
-   "equipo 2-121185 dice pendiente febrero pero en el maestro aparece Si":
-   el SI vivía en la columna R y nunca se cargaba al historial del equipo.
+/* Normaliza el valor de una columna R (Realizado) de la hoja Registro_MP a un
+   resultado de RESULTADOS_MP. La columna R puede traer "Si"/"SI", "No", "Baja"
+   o una causal C1-C8. Cualquier otra cosa (números sueltos, celdas vacías)
+   devuelve null y se descarta. */
+function normResultadoRegistroMP(raw) {
+  let v = String(raw == null ? '' : raw).trim().toUpperCase();
+  if (v === 'SÍ') v = 'SI';
+  if (v === 'SI' || v === 'NO' || v === 'FS' || v === 'BAJA') return v;
+  if (/^C[1-8]$/.test(v)) return v;
+  return null;
+}
+
+/* FIX B-13: importar registros de MP desde la hoja Registro_MP-AAAA del Excel
+   maestro. Antes el sistema sólo leía la hoja PMP_AAAA (programación en grilla),
+   e ignoraba lo registrado en las columnas R (Realizado) de la hoja Registro_MP,
+   que tiene pares de columnas por mes: col N (P · Programado) y col N+1
+   (R · Realizado).
+   R15: la columna R no sólo trae "Si" — también causales de reprogramación
+   (C1-C8), "No" y "Baja". Se importan todos los resultados reconocidos para que
+   las reprogramaciones del maestro aparezcan en la pestaña Historial del equipo.
    La función es idempotente: marca cada entrada con importadoDelMaestro=true
    y no duplica si ya existe registro del mismo mes con esa marca. */
 function importHistorialFromRegistroMP(wb) {
@@ -3194,7 +3213,12 @@ function importHistorialFromRegistroMP(wb) {
   }
   if (paresPorMes.length === 0) return { hoja: sheetName, registros: 0, equipos: 0 };
 
-  const anio = (STATE.session && STATE.session.anio) || new Date().getFullYear();
+  // FIX B-17: el año se deriva del nombre de la hoja (Registro_MP-AAAA / PMP_AAAA),
+  // no de STATE.session.anio (que importMaestroFile nunca setea). Antes caía siempre
+  // a new Date().getFullYear() → año equivocado al importar un maestro de otro año.
+  const anioMatch = String(sheetName).match(/(20\d{2})/)
+    || String((STATE.session && STATE.session.sheet) || '').match(/(20\d{2})/);
+  const anio = anioMatch ? Number(anioMatch[1]) : new Date().getFullYear();
   let registros = 0;
   const equiposTocados = new Set();
 
@@ -3218,14 +3242,17 @@ function importHistorialFromRegistroMP(wb) {
     if (!equipo) continue;
 
     for (const { mes, colR } of paresPorMes) {
-      const val = String(row[colR] || '').trim().toLowerCase();
-      if (val !== 'si' && val !== 'sí') continue;
+      // FIX: la columna R registra TODOS los resultados, no sólo "Si": también
+      // causales de reprogramación (C1-C8), "No" y "Baja". Antes sólo se
+      // importaban los "Si" y las reprogramaciones del maestro no aparecían en
+      // la pestaña Historial del equipo.
+      const resultado = normResultadoRegistroMP(row[colR]);
+      if (!resultado) continue;
 
-      // Idempotencia: si ya existe un registro importado para ese mes,
-      // no se duplica. Los registros manuales (sin la marca) no bloquean
-      // la importación pero tampoco se duplica si ya hay uno SI manual del mes.
+      // Idempotencia: si ya existe un registro importado para ese mes, o uno
+      // con el mismo resultado, o un SI manual, no se duplica.
       const yaExiste = (equipo.historial || []).some(h =>
-        h.mes === mes && (h.importadoDelMaestro === true || h.resultado === 'SI'));
+        h.mes === mes && (h.importadoDelMaestro === true || h.resultado === resultado || h.resultado === 'SI'));
       if (yaExiste) continue;
 
       // Fecha heurística: último día calendario del mes (no hay fecha real
@@ -3234,8 +3261,11 @@ function importHistorialFromRegistroMP(wb) {
       // cuando se importe la asignación mensual del período (regla R24b: el
       // responsable real es el de la asignación, no el del maestro), o se
       // puede editar manualmente desde la pestaña Historial.
-      const fecha = new Date(anio, mes, 0);
-      const fechaISO = fecha.toISOString().slice(0, 10);
+      // FIX B-26: fecha = último día del mes, formateada manualmente. Antes
+      // new Date(anio,mes,0).toISOString() podía correr la fecha un día según
+      // el huso horario (medianoche local del último día → día anterior en UTC).
+      const ultimoDia = new Date(anio, mes, 0).getDate();
+      const fechaISO = `${anio}-${String(mes).padStart(2,'0')}-${String(ultimoDia).padStart(2,'0')}`;
 
       equipo.historial = equipo.historial || [];
       equipo.historial.push({
@@ -3244,10 +3274,10 @@ function importHistorialFromRegistroMP(wb) {
         fechaEvento: fechaISO,
         fechaRegistro: new Date().toISOString(),
         mes,
-        resultado: 'SI',
+        resultado,
         ejecutor: '(sin asignar)',
         obs: 'Importado desde Registro_MP del maestro.',
-        estadoFinal: 'Operativo',
+        estadoFinal: resultado === 'SI' ? 'Operativo' : null,
         importadoDelMaestro: true,
       });
       registros++;
@@ -3273,18 +3303,21 @@ async function importMaestroFile(file) {
   const rows = aoa.slice(hr + 1).filter(r => r.some(c => String(c).trim()));
 
   // FIX B-08: Map<key, Equipo[]> en lugar de Map<key, Equipo>.
-  // Antes, cuando varios equipos sin serie ni inventario compartían matchKey
+  // Antes, cuando varios equipos sin serie ni inventario compartían clave
   // compuesta ("n:nombre|servicio|marca|modelo"), el Map sólo conservaba uno,
   // y cada fila del Excel que matcheaba esa clave hacía merged.push(prev)
   // contra el MISMO objeto → array con referencias duplicadas (ej.: 27 incubadoras
   // colapsaban a 1 y luego se inflaban a N referencias al mismo objeto).
-  // Ahora cada matchKey mantiene la lista completa de previas y se consume con shift().
+  // FIX duplicación: cada equipo se indexa bajo TODAS sus claves (serie,
+  // inventario y compuesta) — ver matchKeysEquipo. Antes se usaba una sola clave
+  // y reimportar el maestro duplicaba los equipos cuya fila los identificaba por
+  // una clave distinta a la indexada.
   const previas = new Map();
   for (const e of STATE.equipos) {
-    const k = matchKey(e);
-    if (!k) continue;
-    if (!previas.has(k)) previas.set(k, []);
-    previas.get(k).push(e);
+    for (const k of matchKeysEquipo(e)) {
+      if (!previas.has(k)) previas.set(k, []);
+      previas.get(k).push(e);
+    }
   }
   const result = { nuevos: 0, actualizados: 0, mantenidos: 0, sheet: sheetName, total: rows.length };
   const merged = [];
@@ -3303,13 +3336,20 @@ async function importMaestroFile(file) {
   for (const r of rows) {
     const draft = rowToEquipo(r, idx);
     if (!draft.nombre && !draft.inventario && !draft.serie) continue;
-    const key = matchKey(draft);
-    // FIX B-08: consumir un equipo del bucket. Si quedan más en STATE con la
-    // misma clave que filas en el Excel, los sobrantes caen al "mantenidos"
-    // del forEach final. Si el Excel trae más filas que previas, las extras
-    // se crean como nuevas.
-    const bucket = key ? previas.get(key) : null;
-    const prev = (bucket && bucket.length) ? bucket.shift() : null;
+    // FIX duplicación: buscar un previo por CUALQUIERA de las claves de la fila
+    // (serie, inventario o compuesta). El primer equipo no emparejado aún gana.
+    // FIX B-08: se consume el equipo del bucket; los sobrantes caen al
+    // "mantenidos" del forEach final.
+    let prev = null;
+    for (const k of matchKeysEquipo(draft)) {
+      const bucket = previas.get(k);
+      if (!bucket) continue;
+      while (bucket.length) {
+        const cand = bucket.shift();
+        if (!seen.has(cand.uuid)) { prev = cand; break; }
+      }
+      if (prev) break;
+    }
     if (prev) {
       seen.add(prev.uuid);
       const antes = snapshotEquipoCampos(prev);
@@ -3507,6 +3547,24 @@ function matchKey(e) {
   // (duplicados). Clave compuesta de respaldo: nombre|servicio|marca|modelo.
   const compuesta = [e.nombre, e.servicio, e.marca, e.modelo].map(normalize).filter(Boolean).join('|');
   return compuesta ? `n:${compuesta}` : null;
+}
+
+/* FIX duplicación al reimportar el maestro: devuelve TODAS las claves de
+   identificación de un equipo (serie, inventario y compuesta), no sólo la de
+   mayor prioridad. `matchKey` devolvía una sola clave: si un equipo se había
+   guardado indexado por serie pero la fila del maestro lo identificaba por
+   inventario (p. ej. la columna Serie venía vacía esa vez), no se encontraba y
+   se creaba un duplicado. importMaestroFile indexa cada equipo bajo todas sus
+   claves y empareja la fila por cualquiera de ellas. */
+function matchKeysEquipo(e) {
+  const out = [];
+  const s = normalize(e.serie);
+  const i = normalize(e.inventario);
+  if (s && s !== 'n/a') out.push(`s:${s}`);
+  if (i && i !== 'n/a') out.push(`i:${i}`);
+  const compuesta = [e.nombre, e.servicio, e.marca, e.modelo].map(normalize).filter(Boolean).join('|');
+  if (compuesta) out.push(`n:${compuesta}`);
+  return out;
 }
 
 function rowToEquipo(r, idx) {
@@ -3995,7 +4053,12 @@ async function exportReporteAnual(anioArg) {
       && new Date(h.fechaEvento||h.fecha||0).getFullYear() === anio));
     const caus = prog.filter(e => (e.historial||[]).some(h => h.mes === m && CAUSALES[h.resultado]
       && new Date(h.fechaEvento||h.fecha||0).getFullYear() === anio));
-    const pend = Math.max(0, prog.length - ejec.length - caus.length);
+    // FIX B-22: pendientes = programadas que no están ni ejecutadas ni
+    // causalizadas. Antes era prog - ejec - caus, que restaba dos veces a un
+    // equipo con SI y causal en el mismo mes y subestimaba el conteo.
+    const ejecSet = new Set(ejec.map(e => e.uuid));
+    const causSet = new Set(caus.map(e => e.uuid));
+    const pend = prog.filter(e => !ejecSet.has(e.uuid) && !causSet.has(e.uuid)).length;
     totProg += prog.length; totEjec += ejec.length; totCaus += caus.length; totPend += pend;
     resumen.push([MESES[m-1], prog.length, ejec.length, caus.length, pend,
       prog.length ? Math.round(ejec.length/prog.length*100) + '%' : '—']);
@@ -4133,7 +4196,9 @@ function printDoc(content, title='Documento PMP') {
   document.body.appendChild(iframe);
   const doc = iframe.contentDocument || iframe.contentWindow.document;
   doc.open();
-  doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${title}</title><style>${PRINT_CSS}</style></head><body>${content}</body></html>`);
+  // FIX B-23: escapar el título (incluye nombres de equipo del maestro) para que
+  // no rompa el <head> del iframe ni inyecte markup.
+  doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title><style>${PRINT_CSS}</style></head><body>${content}</body></html>`);
   doc.close();
   setTimeout(() => {
     try { iframe.contentWindow.focus(); iframe.contentWindow.print(); } catch(e) {}
@@ -4358,7 +4423,11 @@ function calcularInformeServicio(servicio, mes, anio) {
       programadas:   items.filter(i => i.prog === 'X' || i.prog === 'R').length,
       ejecutadas:    items.filter(i => i.ultimo?.resultado === 'SI').length,
       causalizadas:  items.filter(i => i.ultimo && CAUSALES[i.ultimo.resultado]).length,
-      pendientes:    items.filter(i => (i.prog === 'X' || i.prog === 'R') && !i.ultimo).length,
+      // FIX B-28: pendiente = programada (X/R) cuyo último registro del mes no
+      // es SI ni una causal. Antes era "programada sin ningún registro", criterio
+      // distinto al de Dashboard/PMP/Entregas (un registro NO contaba mal).
+      pendientes:    items.filter(i => (i.prog === 'X' || i.prog === 'R')
+        && i.ultimo?.resultado !== 'SI' && !(i.ultimo && CAUSALES[i.ultimo.resultado])).length,
     },
   };
 }
@@ -5290,13 +5359,22 @@ function abrirModalRegistrarMP(equipo, opts={}) {
   const initialFecha = opts.fecha || todayISO();
 
   let editing = opts.edit || null;     // MP record being edited
+  // Ejecutor por defecto en altas nuevas: el responsable de la asignación
+  // mensual del período. Si el equipo ya tiene un ejecutor asignado para ese
+  // mes, el formulario lo muestra precargado.
+  let ejecutorDefault = '';
+  if (!editing) {
+    const sheetY = String(STATE.session?.sheet || '').match(/(20\d{2})/);
+    const anioBase = sheetY ? Number(sheetY[1]) : new Date().getFullYear();
+    ejecutorDefault = responsableDelPeriodo(equipo, `${anioBase}-${String(initialMes).padStart(2,'0')}`) || '';
+  }
   let snap = {
     fechaEvento: editing?.fechaEvento ? dateInputValue(editing.fechaEvento) : initialFecha,
     mes: editing?.mes ?? initialMes,
     resultado: editing?.resultado ?? 'SI',
     estadoFinal: editing?.estadoFinal ?? '',
     tipoBaja: editing?.tipoBaja ?? '',
-    ejecutor: editing?.ejecutor ?? '',
+    ejecutor: editing?.ejecutor ?? ejecutorDefault,
     obs: editing?.obs ?? '',
     motivoCambioEjecutor: editing?.motivoCambioEjecutor ?? '',
     // RF-8.2: flag para confirmación visual cuando el mes elegido no tiene
@@ -5847,6 +5925,24 @@ function abrirModalVinculacionC2(equipo, mp) {
     },
     footer: (f, { close }) => {
       f.appendChild(h('button.btn.ghost', { onclick: () => {
+        // FIX B-18: igual que C3/SI_NO_OP (B-12), el "Vincular después" de C2
+        // marca la MP y crea un pendiente formal `vincular-mp` para que la
+        // causal sin vincular quede rastreable en Pendientes / calendario /
+        // reporte de actividad, no sólo como aviso derivado en la ficha.
+        mp.sinVincular = true;
+        const yaExiste = STATE.pendientes.some(p => p.estado !== 'Cerrado'
+          && p.meta && p.meta.mpId === mp.id && p.meta.tipoAlerta === 'mp-sin-vincular');
+        if (!yaExiste) {
+          PENDIENTE.crear({
+            tipo: 'vincular-mp',
+            descripcion: `Vincular causal C2 del ${fmt.date(mp.fechaEvento || mp.fecha)} al envío / ciclo correctivo del equipo ${equipo.nombre || ''}.`,
+            equipoUuid: equipo.uuid,
+            asignado: usuarioActual(),
+            vence: null,
+            meta: { mpId: mp.id, motivo: 'C2', tipoAlerta: 'mp-sin-vincular' },
+          });
+        }
+        persist('equipos');
         UI.toast('Causal C2 sin vincular — el equipo no cambia de estado. Aparecerá aviso en la ficha.', 'warning', { duration: 7000 });
         close('cancel');
       } }, 'Vincular después'));
@@ -6160,7 +6256,8 @@ function abrirModalReparacion(equipo) {
   // Ciclos abiertos ordenados por prioridad (recepcionados primero, luego envío sin recepción, luego solo solicitud)
   const ciclosAbiertos = (equipo.correctivos || []).filter(c => c.abierto);
   function prioridad(c) {
-    const tieneRecepNoReparada = c.recepciones && c.recepciones.length > c.envios.filter(e => e.recepcionUuid).length + (c.envios.length - c.envios.filter(e => e.recepcionUuid).length === 0 ? 0 : 0);
+    // FIX B-24: se eliminó la variable muerta `tieneRecepNoReparada` (se calculaba
+    // con una expresión enrevesada y nunca se usaba).
     const ultRecep = (c.recepciones||[]).length > 0;
     const envSinRecep = (c.envios||[]).some(e => !e.recepcionUuid);
     if (ultRecep && c.envios.every(e => e.recepcionUuid)) return 0;  // recepcionado, falta reparación
@@ -7660,7 +7757,11 @@ VIEWS.inv = {
 
     const sentinel = h('tr', { style:{} }, [ h('td', { colspan: 99, style:{textAlign:'center', color:'var(--ink-3)', padding:'10px', fontSize:'11.5px'} }, 'Cargando más…') ]);
     tb.parentNode.appendChild(sentinel);
+    // FIX B-21: desconectar el observer del render anterior antes de crear uno
+    // nuevo, para no acumular IntersectionObservers entre visitas a Inventario.
+    if (_invSentinelIO) { try { _invSentinelIO.disconnect(); } catch {} }
     const io = new IntersectionObserver(entries => entries.forEach(en => { if (en.isIntersecting && rendered < current.length) renderMore(); }), { rootMargin: '120px' });
+    _invSentinelIO = io;
 
     function recargar() {
       // re-render solo del header + body (no de los filtros)
@@ -7913,10 +8014,164 @@ function openFicha(uuid) {
  * Si ya está en otro estado, registra el evento pero NO cambia el estado.
  */
 
+/**
+ * Edición de datos del equipo desde la UI. Cubre los campos de identificación
+ * (DIFF_CAMPOS) y la declaración de garantía. Cada campo modificado se asienta
+ * en el log de cambios (registrarCambio) para que aparezca en la pestaña
+ * "Cambios" y en el reporte de actividad. No toca estado/grilla/historial.
+ */
+function abrirModalEditarEquipo(equipo) {
+  const e = equipo;
+  const snap = {
+    nombre: e.nombre || '', fam: e.fam || '', servicio: e.servicio || '',
+    unidad: e.unidad || '', ubicacion: e.ubicacion || '', procedencia: e.procedencia || '',
+    marca: e.marca || '', modelo: e.modelo || '', serie: e.serie || '',
+    inventario: e.inventario || '', carpeta: e.carpeta == null ? '' : String(e.carpeta),
+    anio: e.anio || '', vidaUtil: e.vidaUtil || '', clasificacion: e.clasificacion || '',
+    frecuencia: e.frecuencia || '', enu: e.enu || '', observacion: e.observacion || '',
+    responsableMaster: e.responsableMaster || '',
+    enGarantia: !!e.enGarantia, garantiaProveedor: e.garantiaProveedor || '',
+    garantiaHasta: e.garantiaHasta ? dateInputValue(e.garantiaHasta) : '',
+  };
+
+  function guardar() {
+    // Campos de texto seguidos en el log (mismas etiquetas que DIFF_CAMPOS_LABEL).
+    const campos = [
+      ['nombre','Nombre'], ['fam','Familia'], ['servicio','Servicio'], ['unidad','Unidad'],
+      ['ubicacion','Ubicación'], ['procedencia','Procedencia'], ['marca','Marca'],
+      ['modelo','Modelo'], ['serie','Serie'], ['inventario','N° Inventario'],
+      ['anio','Año'], ['vidaUtil','Vida útil'], ['clasificacion','Clasificación'],
+      ['frecuencia','Frecuencia MP'], ['enu','ENU / baja'], ['observacion','Observación'],
+      ['responsableMaster','Responsable (maestro)'],
+    ];
+    let n = 0;
+    campos.forEach(([k, label]) => {
+      const antes = e[k] == null ? '' : String(e[k]);
+      const despues = String(snap[k] == null ? '' : snap[k]).trim();
+      if (antes.trim() !== despues) {
+        registrarCambio(e.uuid, label, antes, despues, 'edicion');
+        e[k] = despues;
+        n++;
+      }
+    });
+    // Carpeta: numérica si se puede, null si queda vacía.
+    const carpStr = String(snap.carpeta).trim();
+    const carpDespues = carpStr === '' ? null : (Number(carpStr) || carpStr);
+    if (String(e.carpeta == null ? '' : e.carpeta) !== String(carpDespues == null ? '' : carpDespues)) {
+      registrarCambio(e.uuid, 'Carpeta', e.carpeta == null ? '' : e.carpeta, carpDespues == null ? '' : carpDespues, 'edicion');
+      e.carpeta = carpDespues;
+      n++;
+    }
+    // Garantía.
+    if (!!e.enGarantia !== snap.enGarantia) {
+      registrarCambio(e.uuid, 'En garantía', e.enGarantia ? 'Sí' : 'No', snap.enGarantia ? 'Sí' : 'No', 'edicion');
+      e.enGarantia = snap.enGarantia;
+      n++;
+    }
+    if ((e.garantiaProveedor || '') !== snap.garantiaProveedor.trim()) {
+      registrarCambio(e.uuid, 'Proveedor garantía', e.garantiaProveedor || '', snap.garantiaProveedor.trim(), 'edicion');
+      e.garantiaProveedor = snap.garantiaProveedor.trim();
+      n++;
+    }
+    const garHastaAntes = e.garantiaHasta ? dateInputValue(e.garantiaHasta) : '';
+    if (garHastaAntes !== snap.garantiaHasta) {
+      registrarCambio(e.uuid, 'Garantía vigente hasta', garHastaAntes || '∅', snap.garantiaHasta || '∅', 'edicion');
+      e.garantiaHasta = snap.garantiaHasta ? isoFromDateInput(snap.garantiaHasta) : null;
+      n++;
+    }
+    if (n) {
+      persist('equipos');
+      persist('cambios');
+      UI.toast(`Equipo actualizado · ${n} campo${n === 1 ? '' : 's'} modificado${n === 1 ? '' : 's'}.`, 'success');
+    } else {
+      UI.toast('No se modificó ningún campo.', 'info');
+    }
+    // Cerrar el modal de edición + la ficha y reabrir la ficha con los datos nuevos.
+    setTimeout(() => {
+      document.querySelectorAll('#modals .backdrop').forEach(b => {
+        try { b.querySelector('.modal-h .close')?.click(); } catch {}
+      });
+      openFicha(e.uuid);
+    }, 130);
+  }
+
+  UI.modal({
+    title: 'Editar datos del equipo',
+    sub: e.nombre || '(sin nombre)',
+    size: 'lg',
+    content: (body) => {
+      body.appendChild(row('1fr 1fr', [
+        field('Nombre', inputCtl({ value: snap.nombre, oninput: (ev) => snap.nombre = ev.target.value })),
+        field('Familia', inputCtl({ value: snap.fam, oninput: (ev) => snap.fam = ev.target.value })),
+      ]));
+      body.appendChild(row('1fr 1fr', [
+        field('Servicio', inputCtl({ value: snap.servicio, oninput: (ev) => snap.servicio = ev.target.value })),
+        field('Unidad', inputCtl({ value: snap.unidad, oninput: (ev) => snap.unidad = ev.target.value })),
+      ]));
+      body.appendChild(row('1fr 1fr', [
+        field('Ubicación', inputCtl({ value: snap.ubicacion, oninput: (ev) => snap.ubicacion = ev.target.value })),
+        field('Procedencia', inputCtl({ value: snap.procedencia, oninput: (ev) => snap.procedencia = ev.target.value })),
+      ]));
+      body.appendChild(row('1fr 1fr', [
+        field('Marca', inputCtl({ value: snap.marca, oninput: (ev) => snap.marca = ev.target.value })),
+        field('Modelo', inputCtl({ value: snap.modelo, oninput: (ev) => snap.modelo = ev.target.value })),
+      ]));
+      body.appendChild(row('1fr 1fr', [
+        field('Serie', inputCtl({ value: snap.serie, oninput: (ev) => snap.serie = ev.target.value }),
+          'La serie es clave de coincidencia con el maestro: cambiala sólo para corregir un error real.'),
+        field('N° Inventario', inputCtl({ value: snap.inventario, oninput: (ev) => snap.inventario = ev.target.value }),
+          'También se usa para emparejar con el maestro y la asignación mensual.'),
+      ]));
+      body.appendChild(row('1fr 1fr 1fr', [
+        field('Carpeta', inputCtl({ value: snap.carpeta, oninput: (ev) => snap.carpeta = ev.target.value })),
+        field('Año instalación', inputCtl({ value: snap.anio, oninput: (ev) => snap.anio = ev.target.value })),
+        field('Vida útil residual', inputCtl({ value: snap.vidaUtil, oninput: (ev) => snap.vidaUtil = ev.target.value })),
+      ]));
+      body.appendChild(row('1fr 1fr', [
+        field('Clasificación', inputCtl({ value: snap.clasificacion, oninput: (ev) => snap.clasificacion = ev.target.value })),
+        field('Frecuencia MP', selectCtl(
+          [{ value: '', label: '(sin definir)' }, ...FRECUENCIAS.map(f => ({ value: f, label: f }))],
+          snap.frecuencia, { onchange: (ev) => snap.frecuencia = ev.target.value })),
+      ]));
+      body.appendChild(row('1fr', [
+        field('ENU / baja', inputCtl({ value: snap.enu, oninput: (ev) => snap.enu = ev.target.value })),
+      ]));
+      body.appendChild(field('Observación', textareaCtl({ rows: 3, value: snap.observacion, oninput: (ev) => snap.observacion = ev.target.value })));
+      body.appendChild(field('Responsable (maestro, referencial)', selectTecnico(snap.responsableMaster,
+        { onchange: (ev) => snap.responsableMaster = ev.target.value }, { includeOtros: true, placeholder: '— Sin responsable de maestro —' }),
+        'Es referencial (regla R24b): la fuente de verdad del responsable es la asignación mensual.'));
+
+      body.appendChild(h('div', { class: 'eyebrow', style:{ marginTop:'14px' } }, 'Garantía'));
+      const garFields = h('div');
+      function renderGarFields() {
+        garFields.innerHTML = '';
+        if (!snap.enGarantia) return;
+        garFields.appendChild(row('1fr 1fr', [
+          field('Proveedor de garantía', inputCtl({ value: snap.garantiaProveedor, oninput: (ev) => snap.garantiaProveedor = ev.target.value })),
+          field('Vigente hasta', inputCtl({ type: 'date', value: snap.garantiaHasta, onchange: (ev) => snap.garantiaHasta = ev.target.value })),
+        ]));
+      }
+      const chkGar = h('input', { type: 'checkbox', checked: snap.enGarantia, style:{ marginRight:'8px', verticalAlign:'middle' },
+        onchange: (ev) => { snap.enGarantia = ev.target.checked; renderGarFields(); } });
+      body.appendChild(h('label', { style:{ cursor:'pointer', userSelect:'none', fontSize:'13px', display:'block', marginBottom:'8px' } }, [ chkGar, 'Equipo en garantía' ]));
+      body.appendChild(garFields);
+      renderGarFields();
+    },
+    footer: (f, { close }) => {
+      f.appendChild(h('button.btn.ghost', { onclick: close }, 'Cancelar'));
+      f.appendChild(h('button.btn.primary', { onclick: () => { close('save'); guardar(); } }, [ h('i.ti.ti-device-floppy'), 'Guardar cambios' ]));
+    },
+  });
+}
+
 function renderFichaTab(id, e) {
   const wrap = h('div');
   switch (id) {
     case 'datos': {
+      // Edición de datos del equipo desde la UI (antes la pestaña era solo lectura).
+      wrap.appendChild(h('div', { style:{ marginBottom:'10px' } }, [
+        h('button.btn.sm', { onclick: () => abrirModalEditarEquipo(e) }, [ h('i.ti.ti-edit'), 'Editar datos del equipo' ]),
+      ]));
       const dl = h('dl.dl');
       [
         ['Nombre', e.nombre || '—'],
@@ -7949,9 +8204,13 @@ function renderFichaTab(id, e) {
         wrap.appendChild(h('div.empty', [
           h('i.ti.ti-shield-off'),
           h('h4', 'Sin garantía activa'),
-          h('p', 'Podrás declarar garantía y proveedor desde la edición del equipo (It.3).'),
+          h('p', 'Declará la garantía, el proveedor y la vigencia desde la edición del equipo.'),
+          h('button.btn.sm', { onclick: () => abrirModalEditarEquipo(e) }, [ h('i.ti.ti-shield-check'), 'Declarar garantía' ]),
         ]));
       } else {
+        wrap.appendChild(h('div', { style:{ marginBottom:'10px' } }, [
+          h('button.btn.sm', { onclick: () => abrirModalEditarEquipo(e) }, [ h('i.ti.ti-edit'), 'Editar garantía' ]),
+        ]));
         const dl = h('dl.dl', [
           h('dt', 'Estado'), h('dd', h('span.pill.purple','En garantía')),
           h('dt', 'Proveedor'), h('dd', e.garantiaProveedor || '—'),
@@ -7981,23 +8240,78 @@ function renderFichaTab(id, e) {
       break;
     }
     case 'historial': {
-      const hs = (e.historial || []).slice().sort((a,b) => new Date(b.fecha||0) - new Date(a.fecha||0));
-      if (!hs.length) { wrap.appendChild(emptyTabHint('Sin registros de MP todavía.')); break; }
+      // Vista rediseñada (R15): organizada por mes, con la columna Programado de
+      // la grilla anual al lado del resultado, chip "maestro" para los registros
+      // importados, y filas para los meses programados (X/R) sin registro — así
+      // los huecos quedan visibles en vez de simplemente no aparecer.
+      const hs = (e.historial || []).slice();
+      const sheetY = String(STATE.session?.sheet || '').match(/(20\d{2})/);
+      const anioRef = sheetY ? Number(sheetY[1]) : new Date().getFullYear();
+      const filas = [];
+      hs.forEach(reg => filas.push({ tipo: 'registro', mes: reg.mes || 0, reg }));
+      for (let m = 1; m <= 12; m++) {
+        const prog = e.grilla?.[m];
+        if ((prog === 'X' || prog === 'R') && !hs.some(reg => reg.mes === m)) {
+          filas.push({ tipo: 'pendiente', mes: m, prog });
+        }
+      }
+      if (!filas.length) { wrap.appendChild(emptyTabHint('Sin registros ni programación de MP para este equipo.')); break; }
+      filas.sort((a, b) => (a.mes - b.mes)
+        || (new Date(a.reg?.fechaEvento || a.reg?.fecha || 0) - new Date(b.reg?.fechaEvento || b.reg?.fecha || 0)));
+
+      // Resumen del año
+      const nSI = hs.filter(reg => reg.resultado === 'SI').length;
+      const nCaus = hs.filter(reg => CAUSALES[reg.resultado]).length;
+      const nPend = filas.filter(f => f.tipo === 'pendiente').length;
+      const nMaestro = hs.filter(reg => reg.importadoDelMaestro).length;
+      wrap.appendChild(h('div', { style:{ display:'flex', gap:'6px', flexWrap:'wrap', marginBottom:'10px', alignItems:'center' } }, [
+        h('strong', { style:{ fontSize:'12.5px', marginRight:'4px' } }, `Historial ${anioRef}`),
+        h('span.pill', `${hs.length} registro${hs.length === 1 ? '' : 's'}`),
+        h('span.pill.success', `${nSI} ejecutada${nSI === 1 ? '' : 's'}`),
+        nCaus ? h('span.pill.warning', `${nCaus} causalizada${nCaus === 1 ? '' : 's'}`) : null,
+        nPend ? h('span.pill.danger', `${nPend} mes${nPend === 1 ? '' : 'es'} sin registrar`) : null,
+        nMaestro ? h('span.pill.info', `${nMaestro} del maestro`) : null,
+      ]));
+
       const tbl = h('table.dt');
-      tbl.innerHTML = `<thead><tr><th>Fecha</th><th>Mes</th><th>Resultado</th><th>Estado final</th><th>Ejecutor</th><th>Observación</th></tr></thead>`;
+      tbl.innerHTML = `<thead><tr><th>Mes</th><th>Programado</th><th>Resultado</th><th>Fecha</th><th>Ejecutor</th><th>Observación</th></tr></thead>`;
       const tb = h('tbody');
-      hs.forEach(row => {
-        const tr = h('tr', { style:{cursor: row.id ? 'pointer' : 'default'}, onclick: () => { if (row.id) abrirModalRegistrarMP(e, { edit: row }); } }, [
-          h('td.col-mono', fmt.date(row.fechaEvento || row.fecha)),
-          h('td', MESES[(row.mes||1)-1]),
-          h('td', resultadoPill(row.resultado)),
-          h('td', row.estadoFinal ? ESTADO_LABEL[row.estadoFinal] || row.estadoFinal : '—'),
-          h('td', row.ejecutor || '—'),
-          /* AJUSTE R9 A.1: observación con wrap explícito (max-width:280px) para que
-             diagnósticos largos no fuercen scroll horizontal del historial. */
-          h('td.wrap-2', { title: row.obs||'' }, row.obs || ''),
-        ]);
-        tb.appendChild(tr);
+      filas.forEach(f => {
+        if (f.tipo === 'pendiente') {
+          tb.appendChild(h('tr', {
+            style:{ cursor:'pointer', opacity:'.8' },
+            title:'Registrar la MP de este mes',
+            onclick: () => abrirModalRegistrarMP(e, { mes: f.mes }),
+          }, [
+            h('td', MESES[f.mes - 1]),
+            h('td', h(`span.pill.${f.prog === 'X' ? 'info' : 'warning'}`, f.prog)),
+            h('td', h('span.pill.danger', 'sin registrar')),
+            h('td', '—'),
+            h('td', '—'),
+            h('td', { style:{ color:'var(--ink-3)' } }, 'MP programada en la grilla, sin registro.'),
+          ]));
+          return;
+        }
+        const reg = f.reg;
+        const prog = e.grilla?.[f.mes];
+        tb.appendChild(h('tr', {
+          style:{ cursor: reg.id ? 'pointer' : 'default' },
+          title: reg.id ? 'Editar registro' : '',
+          onclick: () => { if (reg.id) abrirModalRegistrarMP(e, { edit: reg }); },
+        }, [
+          h('td', MESES[(f.mes || 1) - 1]),
+          h('td', prog ? h(`span.pill.${prog === 'X' ? 'info' : prog === 'R' ? 'warning' : prog === 'PM' ? 'purple' : 'muted'}`, prog) : '—'),
+          h('td', h('div', { style:{ display:'flex', alignItems:'center', gap:'4px', flexWrap:'wrap' } }, [
+            resultadoPill(reg.resultado),
+            reg.importadoDelMaestro ? h('span.pill.info', { style:{ fontSize:'10px' }, title:'Importado del Registro_MP del maestro' }, 'maestro') : null,
+            reg.estadoFinal ? h('span.pill.muted', { style:{ fontSize:'10px' } }, ESTADO_LABEL[reg.estadoFinal] || reg.estadoFinal) : null,
+          ])),
+          h('td.col-mono', fmt.date(reg.fechaEvento || reg.fecha)),
+          h('td', reg.ejecutor || '—'),
+          /* observación con wrap explícito para que diagnósticos largos no
+             fuercen scroll horizontal. */
+          h('td.wrap-2', { title: reg.obs || '' }, reg.obs || ''),
+        ]));
       });
       tbl.appendChild(tb);
       wrap.appendChild(h('div.table-wrap', [ tbl ]));
@@ -8771,6 +9085,9 @@ const UI_PEND = {
 // `exportarInventarioFiltrado`. Volátil (no se persiste).
 let INV_LAST_FILTERED = null;
 let INV_LAST_FILTROS  = null;
+// FIX B-21: referencia al IntersectionObserver de la paginación del Inventario,
+// para desconectar el anterior y no acumular observers entre renders.
+let _invSentinelIO = null;
 
 /* ============================================================
    R7 — Catálogo de columnas y vistas rápidas del Inventario
@@ -11639,7 +11956,7 @@ function boot() {
     $('#bootScreen').remove();
     $('#app').hidden = false;
 
-    Router.go(STATE.equipos.length ? 'dash' : 'dash');
+    Router.go('dash');   // FIX B-25: el ternario anterior tenía ambas ramas iguales.
 
     if (mig.migrated && mig.counts && (mig.counts.equipos || mig.counts.pendientes)) {
       UI.toast(`Migrados ${mig.counts.equipos} equipos · ${mig.counts.pendientes} pendientes desde el sistema anterior.`, 'success', { duration: 6500 });
@@ -11706,7 +12023,7 @@ try {
     guardarAutobackup, listarAutobackups, eliminarAutobackup, restaurarAutobackup,
     limpiarAutobackupsAntiguos,
     capacidadStorage, autobackupAlArrancar, confirmarConPalabra,
-    registrarCambio, cambiosDeEquipo, buscarLibre, openFicha,
+    registrarCambio, cambiosDeEquipo, buscarLibre, openFicha, abrirModalEditarEquipo,
     invListarVistas, invCrearVista, invRenombrarVista, invEliminarVista, pedirTexto,
     registrarExportacion, filtrosLegibles, abrirModalExportarInventario,
     pushEvento, describeEvento,

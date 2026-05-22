@@ -1,5 +1,5 @@
 'use strict';
-/* Smoke tests R14 — jsdom + xlsx + jszip. Carga dist/PMP_V3_R14.html y opera
+/* Smoke tests R15 — jsdom + xlsx + jszip. Carga dist/PMP_V3_R15.html y opera
    vía window.__pmp. Cada test es independiente y reporta PASS/FAIL/N-A. */
 
 const fs = require('fs');
@@ -9,7 +9,7 @@ const XLSX = require('xlsx');
 const JSZip = require('jszip');
 
 const ROOT = path.join(__dirname, '..');
-const HTML = fs.readFileSync(path.join(ROOT, 'dist/PMP_V3_R14.html'), 'utf8');
+const HTML = fs.readFileSync(path.join(ROOT, 'dist/PMP_V3_R15.html'), 'utf8');
 const FIX_VACIO = JSON.parse(fs.readFileSync(path.join(ROOT, 'fixtures/fixture_respaldo_vacio.json'), 'utf8'));
 const FIX_REAL = JSON.parse(fs.readFileSync(path.join(ROOT, 'fixtures/respaldo_equipos_2026-05-22-15-59.json'), 'utf8'));
 const XLSM_BUF = fs.readFileSync(path.join(ROOT, 'fixtures/Programacio_nMP_2026.xlsm'));
@@ -322,6 +322,215 @@ async function main() {
     record('T13', 'estadoFinal de MP=SI no ofrece "Fuera de servicio"', (selFinal && !tieneFS) ? 'PASS' : 'FAIL',
       `opciones estado final = [${valores.join(', ')}]`);
   } catch (e) { record('T13', 'estadoFinal sin "Fuera de servicio"', 'FAIL', 'excepción: ' + e.message); }
+
+  /* ---- T14: Edición de datos del equipo (Punto 2) ---- */
+  try {
+    const { win, pmp } = await makeApp();
+    pmp.aplicarPayloadBackup(JSON.parse(JSON.stringify(FIX_VACIO)));
+    const eq = { uuid: 'eqT14', nombre: 'Equipo T14', fam: '', servicio: 'Servicio Viejo',
+      grilla: {}, historial: [], eventos: [], correctivos: [], pendientesIds: [], estado: 'Operativo' };
+    pmp.STATE.equipos.push(eq);
+    cleanModals(win);
+    pmp.abrirModalEditarEquipo(eq);
+    await sleep(20);
+    const servInput = Array.from(win.document.querySelectorAll('#modals input'))
+      .find(i => i.value === 'Servicio Viejo');
+    if (servInput) { servInput.value = 'Servicio Nuevo'; servInput.dispatchEvent(new win.Event('input')); }
+    const btn = btnByText(win, 'Guardar cambios');
+    if (btn) btn.click();
+    await sleep(200);   // espera el reabrir-ficha (setTimeout 130 ms)
+    const updated = pmp.EQ.byUuid('eqT14');
+    const cambio = pmp.cambiosDeEquipo('eqT14').find(c => c.campo === 'Servicio');
+    const ok = updated && updated.servicio === 'Servicio Nuevo'
+      && cambio && cambio.valorAnterior === 'Servicio Viejo' && cambio.valorNuevo === 'Servicio Nuevo';
+    record('T14', 'Edición de datos del equipo desde la UI', ok ? 'PASS' : 'FAIL',
+      `servicio="${updated && updated.servicio}", cambio registrado en el log=${!!cambio}`);
+  } catch (e) { record('T14', 'Edición de datos del equipo desde la UI', 'FAIL', 'excepción: ' + e.message); }
+
+  /* ---- T15: B-18 — C2 "Vincular después" crea pendiente ---- */
+  try {
+    const { win, pmp } = await makeApp();
+    pmp.aplicarPayloadBackup(JSON.parse(JSON.stringify(FIX_VACIO)));
+    const eq = { uuid: 'eqT15', nombre: 'Equipo T15', grilla: { 5: 'X' }, historial: [], eventos: [], correctivos: [], pendientesIds: [], estado: 'Operativo' };
+    pmp.STATE.equipos.push(eq);
+    const r = pmp.MP.register(eq.uuid, { fechaEvento: new Date().toISOString(), mes: 5, resultado: 'C2', ejecutor: 'Daniel Díaz Neira', obs: 't' });
+    cleanModals(win);
+    pmp.abrirModalVinculacionC2(r.equipo, r.mp);
+    await sleep(20);
+    const btn = btnByText(win, 'Vincular después');
+    if (btn) btn.click();
+    await sleep(20);
+    const nuevo = pmp.STATE.pendientes.find(p => p.tipo === 'vincular-mp' && p.meta && p.meta.mpId === r.mp.id && p.meta.motivo === 'C2');
+    record('T15', 'B-18 · C2 "Vincular después" crea pendiente', nuevo ? 'PASS' : 'FAIL',
+      `pendiente vincular-mp (motivo C2)=${!!nuevo}`);
+  } catch (e) { record('T15', 'B-18 · C2 "Vincular después" crea pendiente', 'FAIL', 'excepción: ' + e.message); }
+
+  /* ---- T16: B-19 — alerta SI+NoOperativo sin flag sinVincular ---- */
+  try {
+    const { pmp } = await makeApp();
+    pmp.aplicarPayloadBackup(JSON.parse(JSON.stringify(FIX_VACIO)));
+    const eq = {
+      uuid: 'eqT16', nombre: 'Equipo T16', grilla: {}, eventos: [], correctivos: [], pendientesIds: [],
+      estado: 'NoOperativo',
+      historial: [{ id: 'h16', resultado: 'SI', estadoFinal: 'NoOperativo',
+        fechaEvento: new Date().toISOString(), fecha: new Date().toISOString(), mes: 5 }],
+    };
+    pmp.STATE.equipos.push(eq);
+    const alertas = pmp.alertasDeEquipo(eq);
+    const tiene = alertas.some(a => /sin vincular/i.test(a.text || ''));
+    record('T16', 'B-19 · alerta SI+NoOperativo sin flag sinVincular', tiene ? 'PASS' : 'FAIL',
+      `alertas de "sin vincular" generadas=${tiene} (la MP no tiene flag sinVincular)`);
+  } catch (e) { record('T16', 'B-19 · alerta SI+NoOperativo sin flag', 'FAIL', 'excepción: ' + e.message); }
+
+  /* ---- T17: B-22 — exportReporteAnual no resta dos veces los pendientes ---- */
+  try {
+    const { win, pmp } = await makeApp();
+    pmp.aplicarPayloadBackup(JSON.parse(JSON.stringify(FIX_VACIO)));
+    const mk = (uuid, hist) => ({ uuid, nombre: uuid, grilla: { 6: 'X' }, historial: hist, eventos: [], correctivos: [], pendientesIds: [], estado: 'Operativo', servicio: 'S' });
+    pmp.STATE.equipos.push(
+      mk('A22', [{ mes: 6, resultado: 'SI', fechaEvento: '2026-06-15', fecha: '2026-06-15' }]),
+      mk('B22', [{ mes: 6, resultado: 'SI', fechaEvento: '2026-06-16', fecha: '2026-06-16' },
+                 { mes: 6, resultado: 'C1', fechaEvento: '2026-06-10', fecha: '2026-06-10' }]),
+      mk('C22', []),
+    );
+    const captured = [];
+    const orig = XLSX.writeFile;
+    XLSX.writeFile = (wb) => { captured.push(wb); };
+    await win.exportReporteAnual(2026);
+    XLSX.writeFile = orig;
+    const rows = XLSX.utils.sheet_to_json(captured[0].Sheets['Resumen anual'], { header: 1 });
+    const jun = rows.find(r => r[0] === 'Jun');
+    // prog=3, ejec=2 (A,B), caus=1 (B), pendiente real=1 (C). El bug restaba 3-2-1=0.
+    const ok = jun && jun[4] === 1;
+    record('T17', 'B-22 · conteo de pendientes del reporte anual', ok ? 'PASS' : 'FAIL',
+      `fila Jun = [prog ${jun && jun[1]}, ejec ${jun && jun[2]}, caus ${jun && jun[3]}, pend ${jun && jun[4]}] (pend esperado 1)`);
+  } catch (e) { record('T17', 'B-22 · conteo de pendientes del reporte anual', 'FAIL', 'excepción: ' + e.message); }
+
+  /* ---- T18: B-26 — fecha del SI importado sin corrimiento de timezone ---- */
+  try {
+    let pmp18;
+    if (appT3 && appT3.pmp && appT3.pmp.STATE.equipos.length) {
+      pmp18 = appT3.pmp;
+    } else {
+      const app = await makeApp();
+      app.pmp.aplicarPayloadBackup(JSON.parse(JSON.stringify(FIX_VACIO)));
+      await app.pmp.importMaestroFile(fileLike('Programacio_nMP_2026.xlsm', XLSM_BUF));
+      pmp18 = app.pmp;
+    }
+    const eq = pmp18.STATE.equipos.find(e => e.inventario === '2-121185');
+    const siFeb = eq && (eq.historial || []).find(h => h.mes === 2 && h.resultado === 'SI');
+    const ok = siFeb && siFeb.fechaEvento === '2026-02-28';
+    record('T18', 'B-26 · fecha del SI importado bien formada', ok ? 'PASS' : 'FAIL',
+      `fechaEvento SI-feb 2-121185 = "${siFeb ? siFeb.fechaEvento : '(sin registro)'}" (esperado 2026-02-28)`);
+  } catch (e) { record('T18', 'B-26 · fecha del SI importado bien formada', 'FAIL', 'excepción: ' + e.message); }
+
+  /* ---- T19: B-28 — calcularInformeServicio cuenta pendientes igual que el resto ---- */
+  try {
+    const { pmp } = await makeApp();
+    pmp.aplicarPayloadBackup(JSON.parse(JSON.stringify(FIX_VACIO)));
+    const mk = (uuid, hist) => ({ uuid, nombre: uuid, servicio: 'SvcX', grilla: { 4: 'X' }, historial: hist, eventos: [], correctivos: [], pendientesIds: [], estado: 'Operativo' });
+    pmp.STATE.equipos.push(
+      mk('A28', [{ mes: 4, resultado: 'NO', fechaEvento: '2026-04-10', fecha: '2026-04-10' }]),
+      mk('B28', [{ mes: 4, resultado: 'SI', fechaEvento: '2026-04-12', fecha: '2026-04-12' }]),
+    );
+    const info = pmp.calcularInformeServicio('SvcX', 4, 2026);
+    // El equipo con resultado NO es un pendiente real (programado, no ejecutado, no causal).
+    const ok = info.totales.programadas === 2 && info.totales.ejecutadas === 1 && info.totales.pendientes === 1;
+    record('T19', 'B-28 · "pendientes" del informe por servicio', ok ? 'PASS' : 'FAIL',
+      `programadas=${info.totales.programadas}, ejecutadas=${info.totales.ejecutadas}, pendientes=${info.totales.pendientes} (esperado 2/1/1)`);
+  } catch (e) { record('T19', 'B-28 · "pendientes" del informe por servicio', 'FAIL', 'excepción: ' + e.message); }
+
+  /* ---- T20: importa causales/reprogramaciones del maestro, no sólo "Si" ---- */
+  let appT20 = null;
+  try {
+    const app = await makeApp();
+    appT20 = app;
+    app.pmp.aplicarPayloadBackup(JSON.parse(JSON.stringify(FIX_VACIO)));
+    await app.pmp.importMaestroFile(fileLike('Programacio_nMP_2026.xlsm', XLSM_BUF));
+    const eq = app.pmp.STATE.equipos.find(e => e.inventario === '2-113430');
+    const c5 = eq && (eq.historial || []).find(h => h.mes === 3 && h.resultado === 'C5');
+    const causalesTot = app.pmp.STATE.equipos.reduce((s, e) =>
+      s + (e.historial || []).filter(h => /^C[1-8]$/.test(h.resultado || '')).length, 0);
+    const ok = !!c5 && c5.importadoDelMaestro === true && causalesTot > 100;
+    record('T20', 'Importa causales del maestro (no sólo SI)', ok ? 'PASS' : 'FAIL',
+      `2-113430 marzo = ${c5 ? c5.resultado : '(no aparece)'}; causales importadas en total = ${causalesTot}`);
+  } catch (e) { record('T20', 'Importa causales del maestro (no sólo SI)', 'FAIL', 'excepción: ' + e.message); }
+
+  /* ---- T21: Registrar MP precarga el ejecutor asignado del período ---- */
+  try {
+    const { win, pmp } = await makeApp();
+    pmp.aplicarPayloadBackup(JSON.parse(JSON.stringify(FIX_VACIO)));
+    const eq = { uuid: 'eqT21', nombre: 'Equipo T21', serie: 'SN-T21', grilla: { 8: 'X' },
+      historial: [], eventos: [], correctivos: [], pendientesIds: [], estado: 'Operativo' };
+    pmp.STATE.equipos.push(eq);
+    pmp.STATE.asignaciones['2026-08'] = {
+      __meta: { mes: 8, anio: 2026, archivo: 'asig.xlsx', fechaCarga: new Date().toISOString() },
+      [eq.uuid]: 'Daniel Díaz Neira',
+    };
+    cleanModals(win);
+    pmp.abrirModalRegistrarMP(eq, { mes: 8 });
+    await sleep(20);
+    const selEj = Array.from(win.document.querySelectorAll('#modals select'))
+      .find(s => Array.from(s.options).some(o => o.value === 'Daniel Díaz Neira'));
+    const ok = selEj && selEj.value === 'Daniel Díaz Neira';
+    record('T21', 'Registrar MP precarga el ejecutor asignado', ok ? 'PASS' : 'FAIL',
+      `ejecutor por defecto = "${selEj ? selEj.value : '(sin select)'}"`);
+  } catch (e) { record('T21', 'Registrar MP precarga el ejecutor asignado', 'FAIL', 'excepción: ' + e.message); }
+
+  /* ---- T22: la pestaña Historial muestra la reprogramación C5 ---- */
+  try {
+    let pmp22, win22;
+    if (appT20 && appT20.pmp.STATE.equipos.length) { pmp22 = appT20.pmp; win22 = appT20.win; }
+    else {
+      const app = await makeApp();
+      app.pmp.aplicarPayloadBackup(JSON.parse(JSON.stringify(FIX_VACIO)));
+      await app.pmp.importMaestroFile(fileLike('Programacio_nMP_2026.xlsm', XLSM_BUF));
+      pmp22 = app.pmp; win22 = app.win;
+    }
+    const eq = pmp22.STATE.equipos.find(e => e.inventario === '2-113430');
+    cleanModals(win22);
+    pmp22.openFicha(eq.uuid);
+    await sleep(20);
+    const tabHist = Array.from(win22.document.querySelectorAll('#modals .tab'))
+      .find(t => /Historial/i.test(t.textContent || ''));
+    if (tabHist) tabHist.click();
+    await sleep(20);
+    const body = win22.document.querySelector('#modals .modal-body');
+    const txt = body ? (body.textContent || '') : '';
+    const ok = /C5/.test(txt) && /Mar/.test(txt);
+    record('T22', 'Pestaña Historial muestra la reprogramación C5', ok ? 'PASS' : 'FAIL',
+      `historial de 2-113430 contiene "C5" en marzo = ${ok}`);
+  } catch (e) { record('T22', 'Pestaña Historial muestra la reprogramación C5', 'FAIL', 'excepción: ' + e.message); }
+
+  /* ---- T23: reimportar el maestro no duplica equipos (match multi-clave) ---- */
+  try {
+    const { pmp } = await makeApp();
+    pmp.aplicarPayloadBackup(JSON.parse(JSON.stringify(FIX_VACIO)));
+    // Equipo ya cargado, identificado por serie + inventario.
+    pmp.STATE.equipos.push({
+      uuid: 'eqT23', nombre: 'Bomba T23', servicio: 'Servicio T23', marca: 'MarcaT', modelo: 'ModeloT',
+      serie: 'SER-T23', inventario: 'INV-T23', fam: 'Bombas', grilla: {},
+      historial: [], eventos: [], correctivos: [], pendientesIds: [], estado: 'Operativo',
+    });
+    // Maestro mínimo cuya fila identifica el MISMO equipo SÓLO por inventario
+    // (columna Serie vacía). Con el bug, matchKey usaba `s:` para el equipo
+    // guardado e `i:` para la fila → no encontraba match → equipo duplicado.
+    const headers = ['Fam','ID','N° Carpeta','N° Inventario','Equipo','Servicio','Unidad','Ubicación',
+      'Procedencia','Marca','Modelo','Serie','Año Instalación','Vida Útil Residual','Clasificación',
+      'ENU / Baja','Observación','Frecuencia MP'];
+    const fila = ['Bombas','9','9','INV-T23','Bomba T23','Servicio T23','U','Ub','Proc','MarcaT','ModeloT',
+      '', '2020','5','Fija','','','Mensual'];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([headers, fila]), 'PMP_2026');
+    const buf = XLSX.write(wb, { bookType: 'xlsx', type: 'buffer' });
+    const r1 = await pmp.importMaestroFile(fileLike('PMP_2026.xlsx', buf));
+    const n1 = pmp.STATE.equipos.length;
+    const r2 = await pmp.importMaestroFile(fileLike('PMP_2026.xlsx', buf));
+    const n2 = pmp.STATE.equipos.length;
+    const ok = n1 === 1 && n2 === 1 && r1.nuevos === 0 && r2.nuevos === 0;
+    record('T23', 'Reimportar maestro no duplica equipos (match multi-clave)', ok ? 'PASS' : 'FAIL',
+      `equipos tras import 1=${n1} (nuevos=${r1.nuevos}), tras import 2=${n2} (nuevos=${r2.nuevos}) — esperado 1/0`);
+  } catch (e) { record('T23', 'Reimportar maestro no duplica equipos', 'FAIL', 'excepción: ' + e.message); }
 
   /* ---- Resumen ---- */
   const pass = results.filter(r => r.status === 'PASS').length;
