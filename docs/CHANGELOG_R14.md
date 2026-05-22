@@ -28,3 +28,22 @@ Sólo se aplican los hallazgos **altos** de `AUDIT_R14.md`. Los medios y bajos q
 - **API**: `exportReporteActividad` sin cambios de firma.
 - **Riesgo de regresión**: nulo. Sólo se corrige la fuente de un dato ya existente en `STATE.exportaciones`.
 - **Validación**: `node --check` OK; smoke test T12 (la hoja "Exportaciones" trae el conteo).
+
+---
+
+## B-16 — `renderCardRespaldos`: texto stale "los últimos 7" (complemento de B-11)
+
+- **Severidad**: Alto (desinforma sobre retención de respaldos — feature de seguridad de datos).
+- **Función / líneas**: `renderCardRespaldos` (~11028).
+- **Bug**: el párrafo decía *"Se conservan los últimos 7 (rotación FIFO)"*, pero B-11 bajó `AUTOBACKUP_MAX` de 7 a 3. El encabezado de la misma tarjeta ya mostraba "de 3". B-11 corrigió la constante pero no este texto descriptivo.
+- **Antes / después**: antes el texto decía `7`; después referencia `${AUTOBACKUP_MAX}` (→ `3`), así que no vuelve a desincronizarse.
+- **Archivos/líneas tocadas**: `dist/PMP_V3_R14.html`, el string del `<p>` pasa a template literal con `${AUTOBACKUP_MAX}` + comentario `// FIX B-16`. No es un rediseño de UI: corrige un número factualmente incorrecto, complemento mínimo de un B-11 incompleto (autorizado por la Etapa 1.C del prompt).
+- **API**: no aplica (`renderCardRespaldos` no está en `window.__pmp`).
+- **Riesgo de regresión**: nulo.
+- **Validación**: `node --check` OK; inspección visual de la tarjeta "Respaldos automáticos" en Configuración.
+
+---
+
+## Hallazgos no aplicados
+
+Los hallazgos **medios** (B-17..B-22) y **bajos** (B-23..B-28) no se aplican en R14 por decisión de alcance (sólo críticos/altos). Quedan documentados en `BACKLOG_R14.md` con su fix propuesto. Ninguno es crítico ni bloquea el uso en producción.

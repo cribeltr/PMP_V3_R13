@@ -11024,8 +11024,10 @@ function renderCardRespaldos() {
     h('h3', 'Respaldos automáticos'),
     h('span.sub', `${snaps.length} de ${AUTOBACKUP_MAX} · almacenamiento ${cap.pct}%`),
   ]));
+  // FIX B-16: el texto decía "los últimos 7", pero B-11 bajó AUTOBACKUP_MAX a 3.
+  // Se referencia la constante para que no vuelva a quedar desactualizado.
   card.appendChild(h('p', { style:{ color:'var(--ink-3)', fontSize:'12px', margin:'0 0 10px' } },
-    'Se guarda un respaldo automático por sesión (uno cada 24 h) y otro al cerrar la pestaña si hubo cambios. Se conservan los últimos 7 (rotación FIFO).'));
+    `Se guarda un respaldo automático por sesión (uno cada 24 h) y otro al cerrar la pestaña si hubo cambios. Se conservan los últimos ${AUTOBACKUP_MAX} (rotación FIFO).`));
   // Barra de capacidad de almacenamiento
   const barColor = cap.pct >= 80 ? 'var(--danger)' : cap.pct >= 60 ? 'var(--warning)' : 'var(--success)';
   card.appendChild(h('div', { style:{ display:'flex', alignItems:'center', gap:'8px', marginBottom:'12px', fontSize:'12px' } }, [
