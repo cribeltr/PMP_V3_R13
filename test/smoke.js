@@ -502,6 +502,36 @@ async function main() {
       `historial de 2-113430 contiene "C5" en marzo = ${ok}`);
   } catch (e) { record('T22', 'Pestaña Historial muestra la reprogramación C5', 'FAIL', 'excepción: ' + e.message); }
 
+  /* ---- T23: reimportar el maestro no duplica equipos (match multi-clave) ---- */
+  try {
+    const { pmp } = await makeApp();
+    pmp.aplicarPayloadBackup(JSON.parse(JSON.stringify(FIX_VACIO)));
+    // Equipo ya cargado, identificado por serie + inventario.
+    pmp.STATE.equipos.push({
+      uuid: 'eqT23', nombre: 'Bomba T23', servicio: 'Servicio T23', marca: 'MarcaT', modelo: 'ModeloT',
+      serie: 'SER-T23', inventario: 'INV-T23', fam: 'Bombas', grilla: {},
+      historial: [], eventos: [], correctivos: [], pendientesIds: [], estado: 'Operativo',
+    });
+    // Maestro mínimo cuya fila identifica el MISMO equipo SÓLO por inventario
+    // (columna Serie vacía). Con el bug, matchKey usaba `s:` para el equipo
+    // guardado e `i:` para la fila → no encontraba match → equipo duplicado.
+    const headers = ['Fam','ID','N° Carpeta','N° Inventario','Equipo','Servicio','Unidad','Ubicación',
+      'Procedencia','Marca','Modelo','Serie','Año Instalación','Vida Útil Residual','Clasificación',
+      'ENU / Baja','Observación','Frecuencia MP'];
+    const fila = ['Bombas','9','9','INV-T23','Bomba T23','Servicio T23','U','Ub','Proc','MarcaT','ModeloT',
+      '', '2020','5','Fija','','','Mensual'];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([headers, fila]), 'PMP_2026');
+    const buf = XLSX.write(wb, { bookType: 'xlsx', type: 'buffer' });
+    const r1 = await pmp.importMaestroFile(fileLike('PMP_2026.xlsx', buf));
+    const n1 = pmp.STATE.equipos.length;
+    const r2 = await pmp.importMaestroFile(fileLike('PMP_2026.xlsx', buf));
+    const n2 = pmp.STATE.equipos.length;
+    const ok = n1 === 1 && n2 === 1 && r1.nuevos === 0 && r2.nuevos === 0;
+    record('T23', 'Reimportar maestro no duplica equipos (match multi-clave)', ok ? 'PASS' : 'FAIL',
+      `equipos tras import 1=${n1} (nuevos=${r1.nuevos}), tras import 2=${n2} (nuevos=${r2.nuevos}) — esperado 1/0`);
+  } catch (e) { record('T23', 'Reimportar maestro no duplica equipos', 'FAIL', 'excepción: ' + e.message); }
+
   /* ---- Resumen ---- */
   const pass = results.filter(r => r.status === 'PASS').length;
   const fail = results.filter(r => r.status === 'FAIL').length;

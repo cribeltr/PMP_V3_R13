@@ -3303,18 +3303,21 @@ async function importMaestroFile(file) {
   const rows = aoa.slice(hr + 1).filter(r => r.some(c => String(c).trim()));
 
   // FIX B-08: Map<key, Equipo[]> en lugar de Map<key, Equipo>.
-  // Antes, cuando varios equipos sin serie ni inventario compartían matchKey
+  // Antes, cuando varios equipos sin serie ni inventario compartían clave
   // compuesta ("n:nombre|servicio|marca|modelo"), el Map sólo conservaba uno,
   // y cada fila del Excel que matcheaba esa clave hacía merged.push(prev)
   // contra el MISMO objeto → array con referencias duplicadas (ej.: 27 incubadoras
   // colapsaban a 1 y luego se inflaban a N referencias al mismo objeto).
-  // Ahora cada matchKey mantiene la lista completa de previas y se consume con shift().
+  // FIX duplicación: cada equipo se indexa bajo TODAS sus claves (serie,
+  // inventario y compuesta) — ver matchKeysEquipo. Antes se usaba una sola clave
+  // y reimportar el maestro duplicaba los equipos cuya fila los identificaba por
+  // una clave distinta a la indexada.
   const previas = new Map();
   for (const e of STATE.equipos) {
-    const k = matchKey(e);
-    if (!k) continue;
-    if (!previas.has(k)) previas.set(k, []);
-    previas.get(k).push(e);
+    for (const k of matchKeysEquipo(e)) {
+      if (!previas.has(k)) previas.set(k, []);
+      previas.get(k).push(e);
+    }
   }
   const result = { nuevos: 0, actualizados: 0, mantenidos: 0, sheet: sheetName, total: rows.length };
   const merged = [];
@@ -3333,13 +3336,20 @@ async function importMaestroFile(file) {
   for (const r of rows) {
     const draft = rowToEquipo(r, idx);
     if (!draft.nombre && !draft.inventario && !draft.serie) continue;
-    const key = matchKey(draft);
-    // FIX B-08: consumir un equipo del bucket. Si quedan más en STATE con la
-    // misma clave que filas en el Excel, los sobrantes caen al "mantenidos"
-    // del forEach final. Si el Excel trae más filas que previas, las extras
-    // se crean como nuevas.
-    const bucket = key ? previas.get(key) : null;
-    const prev = (bucket && bucket.length) ? bucket.shift() : null;
+    // FIX duplicación: buscar un previo por CUALQUIERA de las claves de la fila
+    // (serie, inventario o compuesta). El primer equipo no emparejado aún gana.
+    // FIX B-08: se consume el equipo del bucket; los sobrantes caen al
+    // "mantenidos" del forEach final.
+    let prev = null;
+    for (const k of matchKeysEquipo(draft)) {
+      const bucket = previas.get(k);
+      if (!bucket) continue;
+      while (bucket.length) {
+        const cand = bucket.shift();
+        if (!seen.has(cand.uuid)) { prev = cand; break; }
+      }
+      if (prev) break;
+    }
     if (prev) {
       seen.add(prev.uuid);
       const antes = snapshotEquipoCampos(prev);
@@ -3537,6 +3547,24 @@ function matchKey(e) {
   // (duplicados). Clave compuesta de respaldo: nombre|servicio|marca|modelo.
   const compuesta = [e.nombre, e.servicio, e.marca, e.modelo].map(normalize).filter(Boolean).join('|');
   return compuesta ? `n:${compuesta}` : null;
+}
+
+/* FIX duplicación al reimportar el maestro: devuelve TODAS las claves de
+   identificación de un equipo (serie, inventario y compuesta), no sólo la de
+   mayor prioridad. `matchKey` devolvía una sola clave: si un equipo se había
+   guardado indexado por serie pero la fila del maestro lo identificaba por
+   inventario (p. ej. la columna Serie venía vacía esa vez), no se encontraba y
+   se creaba un duplicado. importMaestroFile indexa cada equipo bajo todas sus
+   claves y empareja la fila por cualquiera de ellas. */
+function matchKeysEquipo(e) {
+  const out = [];
+  const s = normalize(e.serie);
+  const i = normalize(e.inventario);
+  if (s && s !== 'n/a') out.push(`s:${s}`);
+  if (i && i !== 'n/a') out.push(`i:${i}`);
+  const compuesta = [e.nombre, e.servicio, e.marca, e.modelo].map(normalize).filter(Boolean).join('|');
+  if (compuesta) out.push(`n:${compuesta}`);
+  return out;
 }
 
 function rowToEquipo(r, idx) {

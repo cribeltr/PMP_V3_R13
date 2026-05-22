@@ -5,7 +5,7 @@ este entregable **sí agrega funcionalidad**, a pedido explícito del usuario.
 
 - **Base**: `PMP_V3_R14.html` (`3.0.0-it4`, R14 ya entregado).
 - **Entregable**: `dist/PMP_V3_R15.html` (`3.0.0-it5`).
-- **Verificación**: `test/smoke.js` — **22/22 smoke tests PASS** (`npm test`).
+- **Verificación**: `test/smoke.js` — **23/23 smoke tests PASS** (`npm test`).
 - **Alcance acordado**: Puntos 2, 3 y 4. El Punto 1 (durabilidad / IndexedDB) se
   pospone por decisión del usuario, para encararlo con el sistema ya estable en
   producción.
@@ -54,9 +54,9 @@ Se aplicaron los 11 fixes accionables de `BACKLOG_R14.md` (B-27 no requería có
 
 - `package.json` con `npm test` → corre `test/smoke.js` (jsdom + xlsx + jszip,
   devDependencies con versión fija).
-- El harness pasó de 13 a **22 smoke tests**: T14 (edición de equipo),
+- El harness pasó de 13 a **23 smoke tests**: T14 (edición de equipo),
   T15 (B-18), T16 (B-19), T17 (B-22), T18 (B-26), T19 (B-28), T20 (import de
-  causales), T21 (ejecutor por defecto), T22 (Historial muestra la causal).
+  causales), T21 (ejecutor por defecto), T22 (Historial muestra la causal), T23 (no duplica al reimportar).
   Los 13 originales (T1–T13) siguen verdes.
 - Reproducible: `npm install && npm test`.
 
@@ -96,6 +96,21 @@ la asignación mensual del período, el campo **Ejecutor** aparece precargado co
 ese técnico. En ediciones de un registro existente se respeta el ejecutor ya
 guardado.
 
+### Bug — al reimportar el maestro se agregaban equipos duplicados
+`importMaestroFile` emparejaba cada fila del maestro con el inventario actual
+usando **una sola clave** (`matchKey`): serie si existía, si no inventario, si
+no una clave compuesta. Si un equipo se había guardado indexado por **serie**
+pero la fila del maestro lo identificaba por **inventario** (p. ej. la columna
+Serie venía vacía en esa carga), las claves caían en espacios distintos
+(`s:` vs `i:`), no se encontraba el match y se creaba un **equipo duplicado**.
+
+- Nuevo helper `matchKeysEquipo` que devuelve **todas** las claves de un equipo
+  (serie, inventario y compuesta).
+- `importMaestroFile` indexa cada equipo previo bajo todas sus claves y empareja
+  la fila por cualquiera de ellas (el primer equipo no emparejado aún gana).
+- Se conserva el comportamiento de B-08 (claves compartidas → buckets con
+  `shift()`) y de B-07 (clave compuesta para equipos sin serie ni inventario).
+
 ## Punto 1 — Durabilidad de datos (pospuesto)
 
 Por decisión del usuario, la mejora de durabilidad (migración a IndexedDB o
@@ -108,7 +123,7 @@ vigentes los respaldos automáticos (3, rotación FIFO) y el respaldo manual.
 ## Resultado de verificación
 
 ```
-22 PASS · 0 FAIL · 0 N/A de 22
+23 PASS · 0 FAIL · 0 N/A de 23
 ```
 
 `node --check` OK sobre los 2 bloques `<script>`. Carga headless del HTML sin

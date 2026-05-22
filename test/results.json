@@ -130,5 +130,11 @@
     "desc": "Pestaña Historial muestra la reprogramación C5",
     "status": "PASS",
     "evidence": "historial de 2-113430 contiene \"C5\" en marzo = true"
+  },
+  {
+    "id": "T23",
+    "desc": "Reimportar maestro no duplica equipos (match multi-clave)",
+    "status": "PASS",
+    "evidence": "equipos tras import 1=1 (nuevos=0), tras import 2=1 (nuevos=0) — esperado 1/0"
   }
 ]
