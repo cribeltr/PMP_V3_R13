@@ -1,0 +1,80 @@
+[
+  {
+    "id": "T1",
+    "desc": "Round-trip JSON",
+    "status": "PASS",
+    "evidence": "equipos=966, round-trip estable en las 10 slices"
+  },
+  {
+    "id": "T2",
+    "desc": "Empty state · 10 vistas",
+    "status": "PASS",
+    "evidence": "las 10 vistas renderizan empty state sin crash"
+  },
+  {
+    "id": "T3",
+    "desc": "Importación maestro (vacío)",
+    "status": "PASS",
+    "evidence": "equipos=966, SI importados=603, 2-121185 SI-feb=sí (ejecutor \"(sin asignar)\", importadoDelMaestro)"
+  },
+  {
+    "id": "T4",
+    "desc": "Reimportación maestro (idempotencia)",
+    "status": "PASS",
+    "evidence": "historial tras 1ª import=603, tras 2ª=603"
+  },
+  {
+    "id": "T5",
+    "desc": "Importación maestro sobre respaldo real",
+    "status": "PASS",
+    "evidence": "equipos antes=966, después=966, 2-121185 con historial=true"
+  },
+  {
+    "id": "T6",
+    "desc": "Asignación mensual completa ejecutores",
+    "status": "PASS",
+    "evidence": "ejecutor SI-feb 2-121185 = \"Daniel Díaz Neira\""
+  },
+  {
+    "id": "T7",
+    "desc": "clearAll vacía las 11 slices",
+    "status": "PASS",
+    "evidence": "slices vacías: 11/11"
+  },
+  {
+    "id": "T8",
+    "desc": "AUTOBACKUP rota a máx 3",
+    "status": "PASS",
+    "evidence": "snapshots tras 5 autobackups = 3"
+  },
+  {
+    "id": "T9",
+    "desc": "MP en mes sin programación se bloquea",
+    "status": "PASS",
+    "evidence": "banner amarillo=true, guardado bloqueado=true"
+  },
+  {
+    "id": "T10",
+    "desc": "Vincular después crea pendiente formal",
+    "status": "PASS",
+    "evidence": "pendientes 0→1, pendiente vincular-mp=true"
+  },
+  {
+    "id": "T11",
+    "desc": "Modo experto muestra/oculta vistas y persiste",
+    "status": "PASS",
+    "evidence": "experto=10 ítems, normal=6 ítems, persistencia localStorage OK=true"
+  },
+  {
+    "id": "T12",
+    "desc": "Exportes Excel (general/MP/anual/actividad)",
+    "status": "PASS",
+    "evidence": "4 workbooks=true, B-14 sin [object Object]=true, B-15 conteo en hoja Exportaciones=true"
+  },
+  {
+    "id": "T13",
+    "desc": "estadoFinal de MP=SI no ofrece \"Fuera de servicio\"",
+    "status": "PASS",
+    "evidence": "opciones estado final = [, Operativo, NoOperativo]"
+  }
+]
