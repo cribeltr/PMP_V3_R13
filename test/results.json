@@ -76,5 +76,41 @@
     "desc": "estadoFinal de MP=SI no ofrece \"Fuera de servicio\"",
     "status": "PASS",
     "evidence": "opciones estado final = [, Operativo, NoOperativo]"
+  },
+  {
+    "id": "T14",
+    "desc": "Edición de datos del equipo desde la UI",
+    "status": "PASS",
+    "evidence": "servicio=\"Servicio Nuevo\", cambio registrado en el log=true"
+  },
+  {
+    "id": "T15",
+    "desc": "B-18 · C2 \"Vincular después\" crea pendiente",
+    "status": "PASS",
+    "evidence": "pendiente vincular-mp (motivo C2)=true"
+  },
+  {
+    "id": "T16",
+    "desc": "B-19 · alerta SI+NoOperativo sin flag sinVincular",
+    "status": "PASS",
+    "evidence": "alertas de \"sin vincular\" generadas=true (la MP no tiene flag sinVincular)"
+  },
+  {
+    "id": "T17",
+    "desc": "B-22 · conteo de pendientes del reporte anual",
+    "status": "PASS",
+    "evidence": "fila Jun = [prog 3, ejec 2, caus 1, pend 1] (pend esperado 1)"
+  },
+  {
+    "id": "T18",
+    "desc": "B-26 · fecha del SI importado bien formada",
+    "status": "PASS",
+    "evidence": "fechaEvento SI-feb 2-121185 = \"2026-02-28\" (esperado 2026-02-28)"
+  },
+  {
+    "id": "T19",
+    "desc": "B-28 · \"pendientes\" del informe por servicio",
+    "status": "PASS",
+    "evidence": "programadas=2, ejecutadas=1, pendientes=1 (esperado 2/1/1)"
   }
 ]
