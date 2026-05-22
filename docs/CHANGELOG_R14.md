@@ -47,3 +47,11 @@ Sólo se aplican los hallazgos **altos** de `AUDIT_R14.md`. Los medios y bajos q
 ## Hallazgos no aplicados
 
 Los hallazgos **medios** (B-17..B-22) y **bajos** (B-23..B-28) no se aplican en R14 por decisión de alcance (sólo críticos/altos). Quedan documentados en `BACKLOG_R14.md` con su fix propuesto. Ninguno es crítico ni bloquea el uso en producción.
+
+---
+
+## Entrega
+
+- `APP_VERSION` bumpeado de `3.0.0-it3` a `3.0.0-it4` (única línea de versión; `SCHEMA_VERSION` se mantiene en `1`).
+- Sin cambios en el formato de datos, la API `window.__pmp`, las dependencias runtime, el `<head>`, los textos UI ni la apariencia (salvo el número corregido en B-16).
+- Validación final: `node --check` OK sobre los 2 bloques `<script>`; smoke tests `test/smoke_R14.js` 13/13 PASS sobre el artefacto final.
