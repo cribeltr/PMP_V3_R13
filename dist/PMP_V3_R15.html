@@ -3140,13 +3140,26 @@ function normalizeGrillaCell(raw) {
   return null;
 }
 
-/* FIX B-13: importar registros de MP ejecutadas desde la hoja Registro_MP-AAAA
-   del Excel maestro. Antes el sistema sólo leía la hoja PMP_AAAA (programación
-   en grilla), e ignoraba completamente los SI/Si registrados en las columnas R
-   (Realizado) de la hoja Registro_MP, que tiene pares de columnas por mes:
-   col N (P · Programado) y col N+1 (R · Realizado). Esto generaba el caso
-   "equipo 2-121185 dice pendiente febrero pero en el maestro aparece Si":
-   el SI vivía en la columna R y nunca se cargaba al historial del equipo.
+/* Normaliza el valor de una columna R (Realizado) de la hoja Registro_MP a un
+   resultado de RESULTADOS_MP. La columna R puede traer "Si"/"SI", "No", "Baja"
+   o una causal C1-C8. Cualquier otra cosa (números sueltos, celdas vacías)
+   devuelve null y se descarta. */
+function normResultadoRegistroMP(raw) {
+  let v = String(raw == null ? '' : raw).trim().toUpperCase();
+  if (v === 'SÍ') v = 'SI';
+  if (v === 'SI' || v === 'NO' || v === 'FS' || v === 'BAJA') return v;
+  if (/^C[1-8]$/.test(v)) return v;
+  return null;
+}
+
+/* FIX B-13: importar registros de MP desde la hoja Registro_MP-AAAA del Excel
+   maestro. Antes el sistema sólo leía la hoja PMP_AAAA (programación en grilla),
+   e ignoraba lo registrado en las columnas R (Realizado) de la hoja Registro_MP,
+   que tiene pares de columnas por mes: col N (P · Programado) y col N+1
+   (R · Realizado).
+   R15: la columna R no sólo trae "Si" — también causales de reprogramación
+   (C1-C8), "No" y "Baja". Se importan todos los resultados reconocidos para que
+   las reprogramaciones del maestro aparezcan en la pestaña Historial del equipo.
    La función es idempotente: marca cada entrada con importadoDelMaestro=true
    y no duplica si ya existe registro del mismo mes con esa marca. */
 function importHistorialFromRegistroMP(wb) {
@@ -3229,14 +3242,17 @@ function importHistorialFromRegistroMP(wb) {
     if (!equipo) continue;
 
     for (const { mes, colR } of paresPorMes) {
-      const val = String(row[colR] || '').trim().toLowerCase();
-      if (val !== 'si' && val !== 'sí') continue;
+      // FIX: la columna R registra TODOS los resultados, no sólo "Si": también
+      // causales de reprogramación (C1-C8), "No" y "Baja". Antes sólo se
+      // importaban los "Si" y las reprogramaciones del maestro no aparecían en
+      // la pestaña Historial del equipo.
+      const resultado = normResultadoRegistroMP(row[colR]);
+      if (!resultado) continue;
 
-      // Idempotencia: si ya existe un registro importado para ese mes,
-      // no se duplica. Los registros manuales (sin la marca) no bloquean
-      // la importación pero tampoco se duplica si ya hay uno SI manual del mes.
+      // Idempotencia: si ya existe un registro importado para ese mes, o uno
+      // con el mismo resultado, o un SI manual, no se duplica.
       const yaExiste = (equipo.historial || []).some(h =>
-        h.mes === mes && (h.importadoDelMaestro === true || h.resultado === 'SI'));
+        h.mes === mes && (h.importadoDelMaestro === true || h.resultado === resultado || h.resultado === 'SI'));
       if (yaExiste) continue;
 
       // Fecha heurística: último día calendario del mes (no hay fecha real
@@ -3258,10 +3274,10 @@ function importHistorialFromRegistroMP(wb) {
         fechaEvento: fechaISO,
         fechaRegistro: new Date().toISOString(),
         mes,
-        resultado: 'SI',
+        resultado,
         ejecutor: '(sin asignar)',
         obs: 'Importado desde Registro_MP del maestro.',
-        estadoFinal: 'Operativo',
+        estadoFinal: resultado === 'SI' ? 'Operativo' : null,
         importadoDelMaestro: true,
       });
       registros++;
@@ -5315,13 +5331,22 @@ function abrirModalRegistrarMP(equipo, opts={}) {
   const initialFecha = opts.fecha || todayISO();
 
   let editing = opts.edit || null;     // MP record being edited
+  // Ejecutor por defecto en altas nuevas: el responsable de la asignación
+  // mensual del período. Si el equipo ya tiene un ejecutor asignado para ese
+  // mes, el formulario lo muestra precargado.
+  let ejecutorDefault = '';
+  if (!editing) {
+    const sheetY = String(STATE.session?.sheet || '').match(/(20\d{2})/);
+    const anioBase = sheetY ? Number(sheetY[1]) : new Date().getFullYear();
+    ejecutorDefault = responsableDelPeriodo(equipo, `${anioBase}-${String(initialMes).padStart(2,'0')}`) || '';
+  }
   let snap = {
     fechaEvento: editing?.fechaEvento ? dateInputValue(editing.fechaEvento) : initialFecha,
     mes: editing?.mes ?? initialMes,
     resultado: editing?.resultado ?? 'SI',
     estadoFinal: editing?.estadoFinal ?? '',
     tipoBaja: editing?.tipoBaja ?? '',
-    ejecutor: editing?.ejecutor ?? '',
+    ejecutor: editing?.ejecutor ?? ejecutorDefault,
     obs: editing?.obs ?? '',
     motivoCambioEjecutor: editing?.motivoCambioEjecutor ?? '',
     // RF-8.2: flag para confirmación visual cuando el mes elegido no tiene
@@ -8187,23 +8212,78 @@ function renderFichaTab(id, e) {
       break;
     }
     case 'historial': {
-      const hs = (e.historial || []).slice().sort((a,b) => new Date(b.fecha||0) - new Date(a.fecha||0));
-      if (!hs.length) { wrap.appendChild(emptyTabHint('Sin registros de MP todavía.')); break; }
+      // Vista rediseñada (R15): organizada por mes, con la columna Programado de
+      // la grilla anual al lado del resultado, chip "maestro" para los registros
+      // importados, y filas para los meses programados (X/R) sin registro — así
+      // los huecos quedan visibles en vez de simplemente no aparecer.
+      const hs = (e.historial || []).slice();
+      const sheetY = String(STATE.session?.sheet || '').match(/(20\d{2})/);
+      const anioRef = sheetY ? Number(sheetY[1]) : new Date().getFullYear();
+      const filas = [];
+      hs.forEach(reg => filas.push({ tipo: 'registro', mes: reg.mes || 0, reg }));
+      for (let m = 1; m <= 12; m++) {
+        const prog = e.grilla?.[m];
+        if ((prog === 'X' || prog === 'R') && !hs.some(reg => reg.mes === m)) {
+          filas.push({ tipo: 'pendiente', mes: m, prog });
+        }
+      }
+      if (!filas.length) { wrap.appendChild(emptyTabHint('Sin registros ni programación de MP para este equipo.')); break; }
+      filas.sort((a, b) => (a.mes - b.mes)
+        || (new Date(a.reg?.fechaEvento || a.reg?.fecha || 0) - new Date(b.reg?.fechaEvento || b.reg?.fecha || 0)));
+
+      // Resumen del año
+      const nSI = hs.filter(reg => reg.resultado === 'SI').length;
+      const nCaus = hs.filter(reg => CAUSALES[reg.resultado]).length;
+      const nPend = filas.filter(f => f.tipo === 'pendiente').length;
+      const nMaestro = hs.filter(reg => reg.importadoDelMaestro).length;
+      wrap.appendChild(h('div', { style:{ display:'flex', gap:'6px', flexWrap:'wrap', marginBottom:'10px', alignItems:'center' } }, [
+        h('strong', { style:{ fontSize:'12.5px', marginRight:'4px' } }, `Historial ${anioRef}`),
+        h('span.pill', `${hs.length} registro${hs.length === 1 ? '' : 's'}`),
+        h('span.pill.success', `${nSI} ejecutada${nSI === 1 ? '' : 's'}`),
+        nCaus ? h('span.pill.warning', `${nCaus} causalizada${nCaus === 1 ? '' : 's'}`) : null,
+        nPend ? h('span.pill.danger', `${nPend} mes${nPend === 1 ? '' : 'es'} sin registrar`) : null,
+        nMaestro ? h('span.pill.info', `${nMaestro} del maestro`) : null,
+      ]));
+
       const tbl = h('table.dt');
-      tbl.innerHTML = `<thead><tr><th>Fecha</th><th>Mes</th><th>Resultado</th><th>Estado final</th><th>Ejecutor</th><th>Observación</th></tr></thead>`;
+      tbl.innerHTML = `<thead><tr><th>Mes</th><th>Programado</th><th>Resultado</th><th>Fecha</th><th>Ejecutor</th><th>Observación</th></tr></thead>`;
       const tb = h('tbody');
-      hs.forEach(row => {
-        const tr = h('tr', { style:{cursor: row.id ? 'pointer' : 'default'}, onclick: () => { if (row.id) abrirModalRegistrarMP(e, { edit: row }); } }, [
-          h('td.col-mono', fmt.date(row.fechaEvento || row.fecha)),
-          h('td', MESES[(row.mes||1)-1]),
-          h('td', resultadoPill(row.resultado)),
-          h('td', row.estadoFinal ? ESTADO_LABEL[row.estadoFinal] || row.estadoFinal : '—'),
-          h('td', row.ejecutor || '—'),
-          /* AJUSTE R9 A.1: observación con wrap explícito (max-width:280px) para que
-             diagnósticos largos no fuercen scroll horizontal del historial. */
-          h('td.wrap-2', { title: row.obs||'' }, row.obs || ''),
-        ]);
-        tb.appendChild(tr);
+      filas.forEach(f => {
+        if (f.tipo === 'pendiente') {
+          tb.appendChild(h('tr', {
+            style:{ cursor:'pointer', opacity:'.8' },
+            title:'Registrar la MP de este mes',
+            onclick: () => abrirModalRegistrarMP(e, { mes: f.mes }),
+          }, [
+            h('td', MESES[f.mes - 1]),
+            h('td', h(`span.pill.${f.prog === 'X' ? 'info' : 'warning'}`, f.prog)),
+            h('td', h('span.pill.danger', 'sin registrar')),
+            h('td', '—'),
+            h('td', '—'),
+            h('td', { style:{ color:'var(--ink-3)' } }, 'MP programada en la grilla, sin registro.'),
+          ]));
+          return;
+        }
+        const reg = f.reg;
+        const prog = e.grilla?.[f.mes];
+        tb.appendChild(h('tr', {
+          style:{ cursor: reg.id ? 'pointer' : 'default' },
+          title: reg.id ? 'Editar registro' : '',
+          onclick: () => { if (reg.id) abrirModalRegistrarMP(e, { edit: reg }); },
+        }, [
+          h('td', MESES[(f.mes || 1) - 1]),
+          h('td', prog ? h(`span.pill.${prog === 'X' ? 'info' : prog === 'R' ? 'warning' : prog === 'PM' ? 'purple' : 'muted'}`, prog) : '—'),
+          h('td', h('div', { style:{ display:'flex', alignItems:'center', gap:'4px', flexWrap:'wrap' } }, [
+            resultadoPill(reg.resultado),
+            reg.importadoDelMaestro ? h('span.pill.info', { style:{ fontSize:'10px' }, title:'Importado del Registro_MP del maestro' }, 'maestro') : null,
+            reg.estadoFinal ? h('span.pill.muted', { style:{ fontSize:'10px' } }, ESTADO_LABEL[reg.estadoFinal] || reg.estadoFinal) : null,
+          ])),
+          h('td.col-mono', fmt.date(reg.fechaEvento || reg.fecha)),
+          h('td', reg.ejecutor || '—'),
+          /* observación con wrap explícito para que diagnósticos largos no
+             fuercen scroll horizontal. */
+          h('td.wrap-2', { title: reg.obs || '' }, reg.obs || ''),
+        ]));
       });
       tbl.appendChild(tb);
       wrap.appendChild(h('div.table-wrap', [ tbl ]));

@@ -15,13 +15,13 @@
     "id": "T3",
     "desc": "Importación maestro (vacío)",
     "status": "PASS",
-    "evidence": "equipos=966, SI importados=603, 2-121185 SI-feb=sí (ejecutor \"(sin asignar)\", importadoDelMaestro)"
+    "evidence": "equipos=966, SI importados=907, 2-121185 SI-feb=sí (ejecutor \"(sin asignar)\", importadoDelMaestro)"
   },
   {
     "id": "T4",
     "desc": "Reimportación maestro (idempotencia)",
     "status": "PASS",
-    "evidence": "historial tras 1ª import=603, tras 2ª=603"
+    "evidence": "historial tras 1ª import=907, tras 2ª=907"
   },
   {
     "id": "T5",
@@ -112,5 +112,23 @@
     "desc": "B-28 · \"pendientes\" del informe por servicio",
     "status": "PASS",
     "evidence": "programadas=2, ejecutadas=1, pendientes=1 (esperado 2/1/1)"
+  },
+  {
+    "id": "T20",
+    "desc": "Importa causales del maestro (no sólo SI)",
+    "status": "PASS",
+    "evidence": "2-113430 marzo = C5; causales importadas en total = 296"
+  },
+  {
+    "id": "T21",
+    "desc": "Registrar MP precarga el ejecutor asignado",
+    "status": "PASS",
+    "evidence": "ejecutor por defecto = \"Daniel Díaz Neira\""
+  },
+  {
+    "id": "T22",
+    "desc": "Pestaña Historial muestra la reprogramación C5",
+    "status": "PASS",
+    "evidence": "historial de 2-113430 contiene \"C5\" en marzo = true"
   }
 ]

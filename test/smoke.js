@@ -440,6 +440,68 @@ async function main() {
       `programadas=${info.totales.programadas}, ejecutadas=${info.totales.ejecutadas}, pendientes=${info.totales.pendientes} (esperado 2/1/1)`);
   } catch (e) { record('T19', 'B-28 · "pendientes" del informe por servicio', 'FAIL', 'excepción: ' + e.message); }
 
+  /* ---- T20: importa causales/reprogramaciones del maestro, no sólo "Si" ---- */
+  let appT20 = null;
+  try {
+    const app = await makeApp();
+    appT20 = app;
+    app.pmp.aplicarPayloadBackup(JSON.parse(JSON.stringify(FIX_VACIO)));
+    await app.pmp.importMaestroFile(fileLike('Programacio_nMP_2026.xlsm', XLSM_BUF));
+    const eq = app.pmp.STATE.equipos.find(e => e.inventario === '2-113430');
+    const c5 = eq && (eq.historial || []).find(h => h.mes === 3 && h.resultado === 'C5');
+    const causalesTot = app.pmp.STATE.equipos.reduce((s, e) =>
+      s + (e.historial || []).filter(h => /^C[1-8]$/.test(h.resultado || '')).length, 0);
+    const ok = !!c5 && c5.importadoDelMaestro === true && causalesTot > 100;
+    record('T20', 'Importa causales del maestro (no sólo SI)', ok ? 'PASS' : 'FAIL',
+      `2-113430 marzo = ${c5 ? c5.resultado : '(no aparece)'}; causales importadas en total = ${causalesTot}`);
+  } catch (e) { record('T20', 'Importa causales del maestro (no sólo SI)', 'FAIL', 'excepción: ' + e.message); }
+
+  /* ---- T21: Registrar MP precarga el ejecutor asignado del período ---- */
+  try {
+    const { win, pmp } = await makeApp();
+    pmp.aplicarPayloadBackup(JSON.parse(JSON.stringify(FIX_VACIO)));
+    const eq = { uuid: 'eqT21', nombre: 'Equipo T21', serie: 'SN-T21', grilla: { 8: 'X' },
+      historial: [], eventos: [], correctivos: [], pendientesIds: [], estado: 'Operativo' };
+    pmp.STATE.equipos.push(eq);
+    pmp.STATE.asignaciones['2026-08'] = {
+      __meta: { mes: 8, anio: 2026, archivo: 'asig.xlsx', fechaCarga: new Date().toISOString() },
+      [eq.uuid]: 'Daniel Díaz Neira',
+    };
+    cleanModals(win);
+    pmp.abrirModalRegistrarMP(eq, { mes: 8 });
+    await sleep(20);
+    const selEj = Array.from(win.document.querySelectorAll('#modals select'))
+      .find(s => Array.from(s.options).some(o => o.value === 'Daniel Díaz Neira'));
+    const ok = selEj && selEj.value === 'Daniel Díaz Neira';
+    record('T21', 'Registrar MP precarga el ejecutor asignado', ok ? 'PASS' : 'FAIL',
+      `ejecutor por defecto = "${selEj ? selEj.value : '(sin select)'}"`);
+  } catch (e) { record('T21', 'Registrar MP precarga el ejecutor asignado', 'FAIL', 'excepción: ' + e.message); }
+
+  /* ---- T22: la pestaña Historial muestra la reprogramación C5 ---- */
+  try {
+    let pmp22, win22;
+    if (appT20 && appT20.pmp.STATE.equipos.length) { pmp22 = appT20.pmp; win22 = appT20.win; }
+    else {
+      const app = await makeApp();
+      app.pmp.aplicarPayloadBackup(JSON.parse(JSON.stringify(FIX_VACIO)));
+      await app.pmp.importMaestroFile(fileLike('Programacio_nMP_2026.xlsm', XLSM_BUF));
+      pmp22 = app.pmp; win22 = app.win;
+    }
+    const eq = pmp22.STATE.equipos.find(e => e.inventario === '2-113430');
+    cleanModals(win22);
+    pmp22.openFicha(eq.uuid);
+    await sleep(20);
+    const tabHist = Array.from(win22.document.querySelectorAll('#modals .tab'))
+      .find(t => /Historial/i.test(t.textContent || ''));
+    if (tabHist) tabHist.click();
+    await sleep(20);
+    const body = win22.document.querySelector('#modals .modal-body');
+    const txt = body ? (body.textContent || '') : '';
+    const ok = /C5/.test(txt) && /Mar/.test(txt);
+    record('T22', 'Pestaña Historial muestra la reprogramación C5', ok ? 'PASS' : 'FAIL',
+      `historial de 2-113430 contiene "C5" en marzo = ${ok}`);
+  } catch (e) { record('T22', 'Pestaña Historial muestra la reprogramación C5', 'FAIL', 'excepción: ' + e.message); }
+
   /* ---- Resumen ---- */
   const pass = results.filter(r => r.status === 'PASS').length;
   const fail = results.filter(r => r.status === 'FAIL').length;

@@ -5,7 +5,7 @@ este entregable **sí agrega funcionalidad**, a pedido explícito del usuario.
 
 - **Base**: `PMP_V3_R14.html` (`3.0.0-it4`, R14 ya entregado).
 - **Entregable**: `dist/PMP_V3_R15.html` (`3.0.0-it5`).
-- **Verificación**: `test/smoke.js` — **19/19 smoke tests PASS** (`npm test`).
+- **Verificación**: `test/smoke.js` — **22/22 smoke tests PASS** (`npm test`).
 - **Alcance acordado**: Puntos 2, 3 y 4. El Punto 1 (durabilidad / IndexedDB) se
   pospone por decisión del usuario, para encararlo con el sistema ya estable en
   producción.
@@ -54,10 +54,47 @@ Se aplicaron los 11 fixes accionables de `BACKLOG_R14.md` (B-27 no requería có
 
 - `package.json` con `npm test` → corre `test/smoke.js` (jsdom + xlsx + jszip,
   devDependencies con versión fija).
-- El harness pasó de 13 a **19 smoke tests**: se agregaron T14 (edición de equipo),
-  T15 (B-18), T16 (B-19), T17 (B-22), T18 (B-26), T19 (B-28). Los 13 originales
-  (T1–T13) siguen verdes.
+- El harness pasó de 13 a **22 smoke tests**: T14 (edición de equipo),
+  T15 (B-18), T16 (B-19), T17 (B-22), T18 (B-26), T19 (B-28), T20 (import de
+  causales), T21 (ejecutor por defecto), T22 (Historial muestra la causal).
+  Los 13 originales (T1–T13) siguen verdes.
 - Reproducible: `npm install && npm test`.
+
+---
+
+## Ajustes posteriores — Historial MP y registro de MP
+
+A pedido del usuario, sobre la misma entrega R15:
+
+### Bug — el Historial no traía las reprogramaciones del maestro
+La hoja `Registro_MP-AAAA` registra en la columna R (Realizado) no sólo `Si`,
+sino también causales de reprogramación (C1-C8), `No` y `Baja`.
+`importHistorialFromRegistroMP` sólo importaba los `Si` — p. ej. el equipo
+`2-113430`, con una reprogramación **C5 en marzo**, no la mostraba.
+
+- Nuevo helper `normResultadoRegistroMP` que mapea la celda R a un resultado de
+  `RESULTADOS_MP` (`Si/SI`→SI, `No`→NO, `Baja`→BAJA, `C1`-`C8`→causal) y descarta
+  el ruido (números sueltos, celdas vacías).
+- Se importan **todos** los resultados reconocidos, no sólo SI. Sobre el maestro
+  real se cargan 296 causales que antes se perdían.
+- Idempotencia ampliada: no se duplica si ya hay un registro importado, uno con
+  el mismo resultado, o un SI manual para ese mes.
+
+### Rediseño de la pestaña Historial MP
+- Organizada por **mes**, con la columna **Programado** (marca de la grilla
+  anual) al lado del **Resultado**.
+- Chip **"maestro"** en los registros importados del Excel.
+- Encabezado de resumen del año: registros, ejecutadas, causalizadas, meses sin
+  registrar, registros del maestro.
+- **Filas para los meses programados (X/R) sin registro**: los huecos quedan
+  visibles ("sin registrar") en lugar de simplemente no aparecer; al hacer clic
+  abren el registro de MP de ese mes.
+
+### Registrar MP precarga el ejecutor asignado
+Al abrir "Registrar MP" para un alta nueva, si el equipo tiene un responsable en
+la asignación mensual del período, el campo **Ejecutor** aparece precargado con
+ese técnico. En ediciones de un registro existente se respeta el ejecutor ya
+guardado.
 
 ## Punto 1 — Durabilidad de datos (pospuesto)
 
@@ -71,13 +108,15 @@ vigentes los respaldos automáticos (3, rotación FIFO) y el respaldo manual.
 ## Resultado de verificación
 
 ```
-19 PASS · 0 FAIL · 0 N/A de 19
+22 PASS · 0 FAIL · 0 N/A de 22
 ```
 
 `node --check` OK sobre los 2 bloques `<script>`. Carga headless del HTML sin
 errores en consola. Los smoke tests cubren round-trip JSON, importación del
 maestro, B-13, idempotencia, `clearAll`, autobackup, RF-8.2, B-12, modo experto,
-exportes Excel, RF-1, **edición de equipo** y los **fixes B-18/B-19/B-22/B-26/B-28**.
+exportes Excel, RF-1, **edición de equipo**, los **fixes B-18/B-19/B-22/B-26/B-28**,
+la **importación de causales del maestro**, el **ejecutor por defecto** y el
+**rediseño del Historial**.
 
 Se recomienda abrir `dist/PMP_V3_R15.html` una vez en Chrome y Firefox antes de
 producción (la verificación automatizada corre en jsdom headless).
