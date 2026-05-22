@@ -10550,7 +10550,9 @@ async function exportReporteActividad(opts={}) {
       .filter(x => enRango(x.ts))
       .sort((a,b) => new Date(b.ts) - new Date(a.ts))
       .forEach(x => {
-        data.push([fmt.datetime(x.ts), x.archivo || '', x.equipos || '',
+        // FIX B-15: registrarExportacion() guarda el conteo en el campo `conteo`,
+        // no `equipos`. Antes la columna "Equipos" salía siempre vacía.
+        data.push([fmt.datetime(x.ts), x.archivo || '', x.conteo || '',
           x.proposito || '', x.destinatario || '', x.filtros || '']);
       });
     const ws = XLSX.utils.aoa_to_sheet(data);

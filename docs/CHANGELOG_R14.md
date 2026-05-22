@@ -15,3 +15,16 @@ Sólo se aplican los hallazgos **altos** de `AUDIT_R14.md`. Los medios y bajos q
 - **API**: `exportReporteActividad` sigue expuesta en `window.__pmp` con la misma firma.
 - **Riesgo de regresión**: nulo. Sólo cambia el contenido de la columna "Detalle" de una hoja de un reporte; el resto de la función intacto.
 - **Validación**: `node --check` OK; smoke test T12 (la hoja "Eventos ciclo" deja de contener `[object Object]`).
+
+---
+
+## B-15 — `exportReporteActividad`: hoja "Exportaciones" leía un campo inexistente
+
+- **Severidad**: Alto.
+- **Función / líneas**: `exportReporteActividad`, hoja "Exportaciones" (~10553).
+- **Bug**: la fila usaba `x.equipos`, pero `registrarExportacion` guarda el conteo de equipos en el campo `conteo`. `x.equipos` es `undefined` → la columna "Equipos" del reporte de actividad salía siempre vacía.
+- **Antes / después**: antes columna "Equipos" = `''` siempre. Después = el conteo real de equipos exportados (`x.conteo`).
+- **Archivos/líneas tocadas**: `dist/PMP_V3_R14.html`, 1 token (`x.equipos` → `x.conteo`) + comentario `// FIX B-15`.
+- **API**: `exportReporteActividad` sin cambios de firma.
+- **Riesgo de regresión**: nulo. Sólo se corrige la fuente de un dato ya existente en `STATE.exportaciones`.
+- **Validación**: `node --check` OK; smoke test T12 (la hoja "Exportaciones" trae el conteo).
